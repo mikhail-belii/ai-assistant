@@ -1,0 +1,166 @@
+from __future__ import annotations
+
+import json
+from collections.abc import Sequence
+from typing import Any, cast
+
+from openai import APIError, AsyncOpenAI, Omit, omit
+from openai.types.chat import (
+    ChatCompletion,
+    ChatCompletionAssistantMessageParam,
+    ChatCompletionFunctionToolParam,
+    ChatCompletionMessageFunctionToolCallParam,
+    ChatCompletionMessageParam,
+)
+
+from assistant.core.contracts import (
+    GenerationSettings,
+    LLMError,
+    LLMResponse,
+    Message,
+    ToolCall,
+    ToolSpec,
+    Usage,
+)
+
+_REASONING_FIELDS = ("reasoning", "reasoning_content")
+
+
+def to_openai_message(message: Message) -> ChatCompletionMessageParam:
+    match message.role:
+        case "system":
+            return {"role": "system", "content": message.content}
+        case "user":
+            return {"role": "user", "content": message.content}
+        case "tool":
+            return {
+                "role": "tool",
+                "content": message.content,
+                "tool_call_id": message.tool_call_id or "",
+            }
+        case "assistant":
+            result: ChatCompletionAssistantMessageParam = {
+                "role": "assistant",
+                "content": message.content,
+            }
+            if message.tool_calls:
+                result["tool_calls"] = [_to_openai_tool_call(c) for c in message.tool_calls]
+            return result
+
+
+def _to_openai_tool_call(call: ToolCall) -> ChatCompletionMessageFunctionToolCallParam:
+    arguments = call.invalid_arguments or json.dumps(call.arguments, ensure_ascii=False)
+    return {
+        "id": call.id,
+        "type": "function",
+        "function": {"name": call.name, "arguments": arguments},
+    }
+
+
+def to_openai_tool(spec: ToolSpec) -> ChatCompletionFunctionToolParam:
+    return {
+        "type": "function",
+        "function": {
+            "name": spec.name,
+            "description": spec.description,
+            "parameters": spec.parameters,
+        },
+    }
+
+
+def parse_arguments(raw: str | None) -> tuple[dict[str, Any], str | None]:
+    if not raw or not raw.strip():
+        return {}, None
+    try:
+        parsed: object = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}, raw
+    if not isinstance(parsed, dict):
+        return {}, raw
+    return cast(dict[str, Any], parsed), None
+
+
+def from_openai_completion(completion: ChatCompletion) -> LLMResponse:
+    if not completion.choices:
+        raise LLMError("Модель вернула пустой ответ без choices")
+    raw_message = completion.choices[0].message
+
+    tool_calls: list[ToolCall] = []
+    for raw_call in raw_message.tool_calls or []:
+        if raw_call.type != "function":
+            continue
+        arguments, invalid = parse_arguments(raw_call.function.arguments)
+        tool_calls.append(
+            ToolCall(
+                id=raw_call.id,
+                name=raw_call.function.name,
+                arguments=arguments,
+                invalid_arguments=invalid,
+            )
+        )
+
+    usage = Usage()
+    if completion.usage is not None:
+        details = completion.usage.prompt_tokens_details
+        usage = Usage(
+            input_tokens=completion.usage.prompt_tokens,
+            output_tokens=completion.usage.completion_tokens,
+            cached_tokens=(details.cached_tokens or 0) if details else 0,
+        )
+
+    return LLMResponse(
+        message=Message.assistant(raw_message.content or "", tool_calls),
+        usage=usage,
+        model=completion.model,
+        reasoning=_extract_reasoning(raw_message.model_extra),
+    )
+
+
+def _extract_reasoning(extra: dict[str, Any] | None) -> str | None:
+    if not extra:
+        return None
+    for field in _REASONING_FIELDS:
+        value = extra.get(field)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
+def _or_omit[T](value: T | None) -> T | Omit:
+    return omit if value is None else value
+
+
+class OpenAICompatibleClient:
+    def __init__(
+        self,
+        base_url: str,
+        api_key: str,
+        timeout_s: float = 120.0,
+        max_retries: int = 2,
+        client: AsyncOpenAI | None = None,
+    ) -> None:
+        self._client = client or AsyncOpenAI(
+            base_url=base_url,
+            api_key=api_key,
+            timeout=timeout_s,
+            max_retries=max_retries,
+        )
+
+    async def complete(
+        self,
+        messages: Sequence[Message],
+        tools: Sequence[ToolSpec],
+        settings: GenerationSettings,
+    ) -> LLMResponse:
+        try:
+            completion = await self._client.chat.completions.create(
+                model=settings.model,
+                messages=[to_openai_message(m) for m in messages],
+                tools=[to_openai_tool(t) for t in tools] if tools else omit,
+                temperature=_or_omit(settings.temperature),
+                max_tokens=_or_omit(settings.max_output_tokens),
+            )
+        except APIError as e:
+            raise LLMError(f"Ошибка API модели: {e}") from e
+
+        return from_openai_completion(completion)
