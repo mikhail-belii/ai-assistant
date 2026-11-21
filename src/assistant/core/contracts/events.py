@@ -6,6 +6,7 @@ from typing import Annotated, Literal, Protocol
 from pydantic import BaseModel, Field, TypeAdapter
 
 from assistant.core.contracts.messages import Message, ToolCall, Usage
+from assistant.core.contracts.tasks import TaskSource
 from assistant.core.contracts.tools import RiskLevel, ToolResult
 
 
@@ -18,9 +19,38 @@ class _Event(BaseModel):
     at: datetime = Field(default_factory=_now)
 
 
+class TaskQueued(_Event):
+    type: Literal["task_queued"] = "task_queued"
+    source: TaskSource
+    position: int
+
+
+class TaskPaused(_Event):
+    type: Literal["task_paused"] = "task_paused"
+    reason: str
+
+
+class TaskResumed(_Event):
+    type: Literal["task_resumed"] = "task_resumed"
+
+
 class RunStarted(_Event):
     type: Literal["run_started"] = "run_started"
     text: str
+    system_prompt: str = ""
+    model: str = ""
+
+
+class ContextCompacted(_Event):
+    type: Literal["context_compacted"] = "context_compacted"
+    step: int
+    tokens_before: int
+    tokens_after: int
+    compacted_results: int
+    dropped_messages: int
+    method: Literal["summary", "truncate"] | None = None
+    summarized_messages: int = 0
+    usage: Usage = Field(default_factory=Usage)
 
 
 class LLMResponded(_Event):
@@ -63,7 +93,7 @@ class ToolCallFinished(_Event):
     duration_ms: int
 
 
-StopReason = Literal["completed", "max_steps", "token_budget"]
+StopReason = Literal["completed", "max_steps", "token_budget", "cancelled"]
 
 
 class RunFinished(_Event):
@@ -80,10 +110,18 @@ class RunFailed(_Event):
     error: str
     steps: int
     usage: Usage
+    new_messages: list[Message] = Field(default_factory=list[Message])
+
+
+FinalEvent = RunFinished | RunFailed
 
 
 AgentEvent = Annotated[
-    RunStarted
+    TaskQueued
+    | TaskPaused
+    | TaskResumed
+    | RunStarted
+    | ContextCompacted
     | LLMResponded
     | ToolCallStarted
     | ApprovalRequested

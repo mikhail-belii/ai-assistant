@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, ClassVar, Protocol
+from typing import Any, Protocol
 
 from pydantic import BaseModel
 
@@ -65,9 +65,9 @@ class ToolContext:
 
 
 class Tool[ArgsT: BaseModel](ABC):
-    name: ClassVar[str]
-    description: ClassVar[str]
-    risk: ClassVar[RiskLevel] = RiskLevel.SAFE
+    name: str
+    description: str
+    risk: RiskLevel = RiskLevel.SAFE
     args_model: type[ArgsT]
 
     def spec(self) -> ToolSpec:

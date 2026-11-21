@@ -55,3 +55,40 @@ async def test_missing_file_is_a_clean_error(registry: ToolRegistry, ctx: ToolCo
 
     assert result.is_error
     assert result.content == "Файл 'nope.txt' не найден"
+
+
+@pytest.mark.parametrize(
+    "name", [".env", ".env.local", "server.pem", "deploy.key", "id_rsa", "credentials.json"]
+)
+async def test_secrets_cannot_be_read(registry: ToolRegistry, ctx: ToolContext, name: str) -> None:
+    (ctx.workdir / name).write_text("SECRET", encoding="utf-8")
+
+    result = await registry.execute(call("read_file", path=name), ctx)
+
+    assert result.is_error
+    assert "секреты" in result.content
+    assert "SECRET" not in result.content
+
+
+async def test_secret_check_survives_tricky_paths(registry: ToolRegistry, ctx: ToolContext) -> None:
+    result = await registry.execute(call("read_file", path="src/../.ENV"), ctx)
+
+    assert result.is_error
+    assert "секреты" in result.content
+
+
+async def test_env_example_is_readable(registry: ToolRegistry, ctx: ToolContext) -> None:
+    (ctx.workdir / ".env.example").write_text("OPENAI_API_KEY=", encoding="utf-8")
+
+    result = await registry.execute(call("read_file", path=".env.example"), ctx)
+
+    assert result.content == "OPENAI_API_KEY="
+
+
+async def test_service_folders_are_hidden(registry: ToolRegistry, ctx: ToolContext) -> None:
+    for folder in ("__pycache__", "node_modules", "pkg.egg-info"):
+        (ctx.workdir / folder).mkdir()
+
+    result = await registry.execute(call("list_files"), ctx)
+
+    assert result.content.splitlines() == ["README.md", "src/"]

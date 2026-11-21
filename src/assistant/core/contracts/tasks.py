@@ -19,3 +19,4 @@ class Task(BaseModel):
     source: TaskSource = "owner"
     session_id: str = "default"
     budget: Budget = Field(default_factory=Budget)
+    model: str | None = None

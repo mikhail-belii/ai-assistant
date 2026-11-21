@@ -1,0 +1,303 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections import deque
+from collections.abc import AsyncGenerator, AsyncIterator, Iterable
+from dataclasses import dataclass, field
+from types import TracebackType
+
+from assistant.core.agent import Agent, RunControl
+from assistant.core.contracts import (
+    AgentEvent,
+    EventSink,
+    FinalEvent,
+    RunFailed,
+    RunFinished,
+    SessionStore,
+    Task,
+    TaskPaused,
+    TaskQueued,
+    TaskResumed,
+    Usage,
+)
+from assistant.core.models import ModelRegistry
+
+logger = logging.getLogger(__name__)
+
+
+class RuntimeClosedError(RuntimeError):
+    pass
+
+
+class TaskHandle:
+    def __init__(self, task: Task, runtime: AgentRuntime) -> None:
+        self.task = task
+        self._runtime = runtime
+        self._events: asyncio.Queue[AgentEvent] = asyncio.Queue()
+        self._final: asyncio.Future[FinalEvent] = asyncio.get_running_loop().create_future()
+
+    @property
+    def done(self) -> bool:
+        return self._final.done()
+
+    async def events(self) -> AsyncIterator[AgentEvent]:
+        while True:
+            event = await self._events.get()
+            yield event
+            if isinstance(event, RunFinished | RunFailed):
+                return
+
+    async def result(self) -> FinalEvent:
+        return await asyncio.shield(self._final)
+
+    def cancel(self) -> bool:
+        return self._runtime.cancel(self.task.id)
+
+    def deliver(self, event: AgentEvent) -> None:
+        self._events.put_nowait(event)
+        if isinstance(event, RunFinished | RunFailed) and not self._final.done():
+            self._final.set_result(event)
+
+
+@dataclass
+class _Job:
+    task: Task
+    handle: TaskHandle
+    control: RunControl = field(default_factory=RunControl)
+    run: AsyncGenerator[AgentEvent] | None = None
+
+
+class AgentRuntime:
+    def __init__(
+        self,
+        agent: Agent,
+        sessions: SessionStore,
+        sinks: Iterable[EventSink] = (),
+        models: ModelRegistry | None = None,
+    ) -> None:
+        self._agent = agent
+        self._models = models
+        self._sessions = sessions
+        self._sinks = list(sinks)
+        self._owner_queue: deque[_Job] = deque()
+        self._autonomous_queue: deque[_Job] = deque()
+        self._paused: deque[_Job] = deque()
+        self._current: _Job | None = None
+        self._wake = asyncio.Event()
+        self._idle = asyncio.Event()
+        self._idle.set()
+        self._worker: asyncio.Task[None] | None = None
+        self._background: set[asyncio.Task[None]] = set()
+        self._closing = False
+
+    @property
+    def agent(self) -> Agent:
+        return self._agent
+
+    @property
+    def sessions(self) -> SessionStore:
+        return self._sessions
+
+    @property
+    def models(self) -> ModelRegistry:
+        if self._models is None:
+            raise RuntimeError("Рантайм создан без реестра моделей")
+        return self._models
+
+    def add_sink(self, sink: EventSink) -> None:
+        self._sinks.append(sink)
+
+    async def start(self) -> None:
+        if self._worker is None:
+            self._closing = False
+            self._worker = asyncio.create_task(self._work(), name="agent-runtime")
+
+    async def stop(self, timeout_s: float = 10.0) -> None:
+        self._closing = True
+        for job in [*self._owner_queue, *self._autonomous_queue]:
+            await self._finish_unstarted(job)
+        self._owner_queue.clear()
+        self._autonomous_queue.clear()
+        for job in [*self._paused, *([self._current] if self._current else [])]:
+            job.control.cancel()
+        self._wake.set()
+        try:
+            await asyncio.wait_for(self._idle.wait(), timeout=timeout_s)
+        except TimeoutError:
+            logger.warning("Рантайм не успел корректно завершить задачи за %s с", timeout_s)
+        if self._worker is not None:
+            self._worker.cancel()
+            await asyncio.gather(self._worker, return_exceptions=True)
+            self._worker = None
+
+    async def __aenter__(self) -> AgentRuntime:
+        await self.start()
+        return self
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        await self.stop()
+
+    async def submit(self, task: Task) -> TaskHandle:
+        if self._closing:
+            raise RuntimeClosedError("Рантайм остановлен и не принимает задачи")
+        job = _Job(task=task, handle=TaskHandle(task, self))
+        queue = self._owner_queue if task.source == "owner" else self._autonomous_queue
+        queue.append(job)
+        self._idle.clear()
+        await self._emit(
+            job, TaskQueued(task_id=task.id, source=task.source, position=self._position(job))
+        )
+        self._wake.set()
+        return job.handle
+
+    def cancel(self, task_id: str) -> bool:
+        for queue in (self._owner_queue, self._autonomous_queue):
+            for job in queue:
+                if job.task.id == task_id:
+                    queue.remove(job)
+                    job.control.cancel()
+                    self._finish_unstarted_nowait(job)
+                    return True
+        for job in [*self._paused, *([self._current] if self._current else [])]:
+            if job.task.id == task_id:
+                job.control.cancel()
+                self._wake.set()
+                return True
+        return False
+
+    def is_idle(self) -> bool:
+        return (
+            self._current is None
+            and not self._owner_queue
+            and not self._autonomous_queue
+            and not self._paused
+        )
+
+    @property
+    def owner_tasks_waiting(self) -> int:
+        return len(self._owner_queue)
+
+    async def wait_idle(self) -> None:
+        await self._idle.wait()
+
+    def _position(self, job: _Job) -> int:
+        if job.task.source == "owner":
+            return len(self._owner_queue)
+        return len(self._owner_queue) + len(self._paused) + len(self._autonomous_queue)
+
+    def _next_job(self) -> _Job | None:
+        for job in self._paused:
+            if job.control.is_cancelled:
+                self._paused.remove(job)
+                return job
+        if self._owner_queue:
+            return self._owner_queue.popleft()
+        if self._paused:
+            return self._paused.popleft()
+        if self._autonomous_queue:
+            return self._autonomous_queue.popleft()
+        return None
+
+    async def _work(self) -> None:
+        while True:
+            job = self._next_job()
+            if job is None:
+                self._idle.set()
+                self._wake.clear()
+                await self._wake.wait()
+                continue
+            self._idle.clear()
+            self._current = job
+            try:
+                await self._drive(job)
+            except Exception:
+                logger.exception("Сбой рантайма при выполнении задачи %s", job.task.id)
+                await self._fail(job, "Внутренняя ошибка рантайма")
+            finally:
+                self._current = None
+
+    async def _drive(self, job: _Job) -> None:
+        run = job.run
+        if run is None:
+            history = await self._sessions.load(job.task.session_id)
+            run = job.run = self._agent.run(job.task, history, job.control)
+        else:
+            await self._emit(job, TaskResumed(task_id=job.task.id))
+
+        while True:
+            if self._should_yield_to_owner(job):
+                self._paused.append(job)
+                await self._emit(
+                    job,
+                    TaskPaused(task_id=job.task.id, reason="поступило поручение владельца"),
+                )
+                return
+            try:
+                event = await anext(run)
+            except StopAsyncIteration:
+                await self._fail(job, "Агент завершился без финального события")
+                return
+            except Exception as e:
+                logger.exception("Агент упал при выполнении задачи %s", job.task.id)
+                await self._fail(job, f"{type(e).__name__}: {e}")
+                return
+
+            if isinstance(event, RunFinished | RunFailed):
+                await self._save_history(job, event)
+                await self._emit(job, event)
+                await run.aclose()
+                return
+            await self._emit(job, event)
+
+    def _should_yield_to_owner(self, job: _Job) -> bool:
+        return (
+            job.task.source == "autonomous"
+            and bool(self._owner_queue)
+            and not job.control.is_cancelled
+        )
+
+    async def _save_history(self, job: _Job, event: FinalEvent) -> None:
+        if not event.new_messages:
+            return
+        try:
+            await self._sessions.append(job.task.session_id, event.new_messages)
+        except Exception:
+            logger.exception("Не удалось сохранить историю задачи %s", job.task.id)
+
+    async def _emit(self, job: _Job, event: AgentEvent) -> None:
+        job.handle.deliver(event)
+        for sink in self._sinks:
+            try:
+                await sink.handle(event)
+            except Exception:
+                logger.exception("Подписчик %s упал на событии %s", type(sink).__name__, event.type)
+
+    async def _fail(self, job: _Job, error: str) -> None:
+        if job.run is not None:
+            await job.run.aclose()
+        await self._emit(job, RunFailed(task_id=job.task.id, error=error, steps=0, usage=Usage()))
+
+    async def _finish_unstarted(self, job: _Job) -> None:
+        await self._emit(job, _cancelled_before_start(job.task))
+
+    def _finish_unstarted_nowait(self, job: _Job) -> None:
+        background = asyncio.get_running_loop().create_task(self._finish_unstarted(job))
+        self._background.add(background)
+        background.add_done_callback(self._background.discard)
+
+
+def _cancelled_before_start(task: Task) -> RunFinished:
+    return RunFinished(
+        task_id=task.id,
+        answer="",
+        stop_reason="cancelled",
+        steps=0,
+        usage=Usage(),
+        new_messages=[],
+    )

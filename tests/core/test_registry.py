@@ -1,10 +1,19 @@
 import asyncio
 from pathlib import Path
+from typing import Any
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
-from assistant.core.contracts import Task, Tool, ToolContext, ToolError, ToolResult
+from assistant.core.contracts import (
+    RiskLevel,
+    Task,
+    Tool,
+    ToolContext,
+    ToolError,
+    ToolResult,
+    ToolSpec,
+)
 from assistant.core.tools import DuplicateToolError, StaticToolProvider, ToolRegistry
 from assistant.testing import EchoTool, call
 
@@ -110,3 +119,42 @@ async def test_tool_error_message_is_passed_as_is() -> None:
 
     assert result.is_error
     assert result.content == "Файл не найден"
+
+
+class FreeArgs(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+
+class DynamicTool(Tool[FreeArgs]):
+    args_model = FreeArgs
+
+    def __init__(self, name: str, schema: dict[str, Any], risk: RiskLevel) -> None:
+        self.name = name
+        self.description = f"Динамический инструмент {name}"
+        self.risk = risk
+        self._schema = schema
+
+    def spec(self) -> ToolSpec:
+        return ToolSpec(name=self.name, description=self.description, parameters=self._schema)
+
+    async def run(self, args: FreeArgs, ctx: ToolContext) -> ToolResult:
+        return ToolResult.ok(str(args.model_dump()))
+
+
+async def test_tools_can_be_created_dynamically() -> None:
+    schema = {"type": "object", "properties": {"q": {"type": "string"}}, "required": ["q"]}
+    registry = ToolRegistry(
+        [
+            DynamicTool("search", schema, RiskLevel.SAFE),
+            DynamicTool("deploy", {}, RiskLevel.DANGEROUS),
+        ]
+    )
+
+    result = await registry.execute(call("search", q="агенты"), CTX)
+
+    assert registry.names == ["search", "deploy"]
+    assert registry.specs()[0].parameters == schema
+    assert result.content == "{'q': 'агенты'}"
+    deploy = registry.get("deploy")
+    assert deploy is not None
+    assert deploy.risk == RiskLevel.DANGEROUS

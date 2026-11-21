@@ -1,0 +1,211 @@
+from collections.abc import Sequence
+from pathlib import Path
+
+import pytest
+
+from assistant.app import Plugins, build_runtime
+from assistant.config import Settings
+from assistant.core.contracts import GenerationSettings, LLMResponse, Message, ToolSpec
+from assistant.core.models import (
+    ModelProfile,
+    ModelRegistry,
+    SecretBox,
+    SqliteProfileStore,
+    generate_secret_key,
+)
+from assistant.core.runtime import AgentRuntime
+from assistant.harness import InMemorySessionStore
+from assistant.interfaces import ChatState, CommandHandler
+from assistant.testing import call, reply_text, reply_tool_calls
+
+
+class ScriptedPrompter:
+    def __init__(self, answers: Sequence[str] = ()) -> None:
+        self.answers = list(answers)
+        self.said: list[str] = []
+        self.questions: list[tuple[str, bool]] = []
+
+    async def say(self, text: str) -> None:
+        self.said.append(text)
+
+    async def ask(self, question: str, *, secret: bool = False, default: str | None = None) -> str:
+        self.questions.append((question, secret))
+        return self.answers.pop(0)
+
+    @property
+    def output(self) -> str:
+        return "\n".join(self.said)
+
+
+class ToolCallingLLM:
+    def __init__(self, can_call_tools: bool = True) -> None:
+        self.can_call_tools = can_call_tools
+
+    async def complete(
+        self, messages: Sequence[Message], tools: Sequence[ToolSpec], settings: GenerationSettings
+    ) -> LLMResponse:
+        if any(t.name == "ping" for t in tools):
+            return (
+                reply_tool_calls(call("ping", text="ok"))
+                if self.can_call_tools
+                else reply_text("нет")
+            )
+        return reply_text(f"ответ модели {settings.model}")
+
+
+def file_profile(name: str) -> ModelProfile:
+    return ModelProfile(name=name, base_url="http://localhost:1/v1", model=f"{name}-model")
+
+
+async def make(
+    tmp_path: Path, with_master_key: bool = True, can_call_tools: bool = True
+) -> tuple[AgentRuntime, CommandHandler]:
+    secrets = SecretBox(generate_secret_key()) if with_master_key else None
+    llm = ToolCallingLLM(can_call_tools)
+    registry = ModelRegistry(
+        [file_profile("local")],
+        file_default="local",
+        store=SqliteProfileStore(tmp_path / "models.db", secrets),
+        client_factory=lambda profile, key: llm,
+        environ={},
+    )
+    runtime = await build_runtime(
+        Settings.load(None, workdir=tmp_path),
+        Plugins(models=registry, session_store=InMemorySessionStore()),
+    )
+    return runtime, CommandHandler(runtime)
+
+
+@pytest.fixture
+def state() -> ChatState:
+    return ChatState(session_id="chat")
+
+
+async def test_help_and_unknown_command(tmp_path: Path, state: ChatState) -> None:
+    _, commands = await make(tmp_path)
+    io = ScriptedPrompter()
+
+    await commands.handle("/help", state, io)
+    await commands.handle("/nope", state, io)
+
+    assert "/add_provider" in io.said[0]
+    assert "Неизвестная команда /nope" in io.said[1]
+
+
+async def test_add_provider_happy_path(tmp_path: Path, state: ChatState) -> None:
+    runtime, commands = await make(tmp_path)
+    io = ScriptedPrompter(
+        [
+            "deepseek",
+            "https://api.deepseek.com",
+            "deepseek-flash",
+            "sk-secret-123456",
+            "131072",
+            "y",
+        ]
+    )
+
+    await commands.handle("/add_provider", state, io)
+
+    assert "✓ Модель 'deepseek' добавлена" in io.output
+    assert state.model == "deepseek"
+    key_question = io.questions[3]
+    assert key_question[1] is True
+    info = {i.profile.name: i for i in runtime.models.profiles()}["deepseek"]
+    assert info.profile.context_window == 131072
+    assert info.masked_key == "sk-…3456"
+    assert "sk-secret-123456" not in io.output
+
+
+async def test_add_provider_reasks_invalid_answers(tmp_path: Path, state: ChatState) -> None:
+    _, commands = await make(tmp_path)
+    io = ScriptedPrompter(["Bad Name", "local", "ok-name", "", "m", "", "abc", "", "n"])
+
+    await commands.handle("/add_provider", state, io)
+
+    assert "строчные латинские" in io.output
+    assert "уже занято" in io.output
+    assert "целое число" in io.output
+    assert "✓ Модель 'ok-name' добавлена" in io.output
+    assert state.model is None
+
+
+async def test_add_provider_rejects_model_without_tools(tmp_path: Path, state: ChatState) -> None:
+    runtime, commands = await make(tmp_path, can_call_tools=False)
+    io = ScriptedPrompter(["weak", "", "tiny", "", ""])
+
+    await commands.handle("/add_provider", state, io)
+
+    assert "✗ Модель не добавлена" in io.output
+    assert "weak" not in runtime.models.names()
+
+
+async def test_add_provider_needs_master_key_for_api_keys(tmp_path: Path, state: ChatState) -> None:
+    runtime, commands = await make(tmp_path, with_master_key=False)
+    io = ScriptedPrompter(["cloud", "https://x.ai", "m", "sk-key"])
+
+    await commands.handle("/add_provider", state, io)
+
+    assert "ASSISTANT_SECRET_KEY=" in io.output
+    assert "cloud" not in runtime.models.names()
+
+
+async def test_add_provider_can_be_cancelled(tmp_path: Path, state: ChatState) -> None:
+    _, commands = await make(tmp_path)
+    io = ScriptedPrompter(["отмена"])
+
+    await commands.handle("/add_provider", state, io)
+
+    assert io.said[-1] == "Отменено."
+
+
+async def test_models_model_default_remove(tmp_path: Path, state: ChatState) -> None:
+    runtime, commands = await make(tmp_path)
+    await runtime.models.add(
+        ModelProfile(name="extra", base_url="http://e/v1", model="em"), None, validate=False
+    )
+    io = ScriptedPrompter(["y"])
+
+    await commands.handle("/model extra", state, io)
+    await commands.handle("/models", state, io)
+    await commands.handle("/model missing", state, io)
+    await commands.handle("/default extra", state, io)
+    await commands.handle("/remove_provider extra", state, io)
+    await commands.handle("/remove_provider local", state, ScriptedPrompter(["y"]))
+
+    assert state.model is None
+    assert "→  extra" in io.said[1] or "→* extra" in io.said[1]
+    assert "Ошибка: Модель 'missing' не найдена" in io.output
+    assert "Модель 'extra' удалена" in io.output
+    assert runtime.models.default_name == "local"
+
+
+async def test_chat_model_is_used_for_tasks(tmp_path: Path, state: ChatState) -> None:
+    from assistant.core.contracts import RunFinished, Task
+
+    runtime, commands = await make(tmp_path)
+    await runtime.models.add(
+        ModelProfile(name="other", base_url="http://o/v1", model="other-model"), None
+    )
+    await commands.handle("/model other", state, ScriptedPrompter())
+
+    async with runtime:
+        handle = await runtime.submit(
+            Task(text="привет", session_id=state.session_id, model=state.model)
+        )
+        result = await handle.result()
+
+    assert isinstance(result, RunFinished)
+    assert result.answer == "ответ модели other-model"
+
+
+async def test_check_and_new(tmp_path: Path, state: ChatState) -> None:
+    runtime, commands = await make(tmp_path)
+    await runtime.sessions.append("chat", [Message.user("старое")])
+    io = ScriptedPrompter()
+
+    await commands.handle("/check", state, io)
+    await commands.handle("/new", state, io)
+
+    assert "✓" in io.output
+    assert await runtime.sessions.load("chat") == []

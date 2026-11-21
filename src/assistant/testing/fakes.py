@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -11,6 +12,7 @@ from assistant.core.contracts import (
     Decision,
     GenerationSettings,
     LLMResponse,
+    MemoryItem,
     Message,
     RiskLevel,
     Task,
@@ -125,3 +127,64 @@ class RecordingEventSink:
 
     def types(self) -> list[str]:
         return [e.type for e in self.events]
+
+
+class ScriptedByTaskLLM:
+    def __init__(
+        self,
+        scripts: dict[str, list[LLMResponse | Exception]],
+        delay_s: float = 0.0,
+    ) -> None:
+        self._scripts = {task: list(script) for task, script in scripts.items()}
+        self._delay_s = delay_s
+        self.calls: list[str] = []
+
+    async def complete(
+        self,
+        messages: Sequence[Message],
+        tools: Sequence[ToolSpec],
+        settings: GenerationSettings,
+    ) -> LLMResponse:
+        task_text = next(m.content for m in reversed(messages) if m.role == "user")
+        self.calls.append(task_text)
+        if self._delay_s:
+            await asyncio.sleep(self._delay_s)
+        script = self._scripts.get(task_text)
+        if not script:
+            raise ScriptExhaustedError(f"Нет ответов для задачи '{task_text}'")
+        item = script.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+class SleepArgs(BaseModel):
+    seconds: float
+
+
+class SleepTool(Tool[SleepArgs]):
+    name = "sleep"
+    description = "Подождать указанное число секунд."
+    args_model = SleepArgs
+
+    async def run(self, args: SleepArgs, ctx: ToolContext) -> ToolResult:
+        await asyncio.sleep(args.seconds)
+        return ToolResult.ok("проснулся")
+
+
+class InMemoryMemoryStore:
+    def __init__(self, items: Iterable[MemoryItem] = ()) -> None:
+        self.items = list(items)
+
+    async def recall(self, query: str, limit: int = 5) -> list[MemoryItem]:
+        words = {w.lower().strip(".,!?") for w in query.split() if len(w) > 3}
+        scored = [
+            (sum(w in item.text.lower() for w in words), index, item)
+            for index, item in enumerate(self.items)
+        ]
+        relevant = [entry for entry in scored if entry[0] > 0]
+        relevant.sort(key=lambda entry: (-entry[0], entry[1]))
+        return [item for _, _, item in relevant[:limit]]
+
+    async def remember(self, item: MemoryItem) -> None:
+        self.items.append(item)

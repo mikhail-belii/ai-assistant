@@ -1,0 +1,249 @@
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Protocol
+
+from pydantic import ValidationError
+
+from assistant.core.models import (
+    ModelProfile,
+    ModelRegistry,
+    ModelRegistryError,
+    ProfileInfo,
+    check_profile,
+    generate_secret_key,
+)
+from assistant.core.runtime import AgentRuntime
+
+DEFAULT_BASE_URL = "http://localhost:11434/v1"
+DEFAULT_CONTEXT_WINDOW = 8192
+MAX_ATTEMPTS = 3
+YES = frozenset({"y", "yes", "д", "да"})
+
+
+class Prompter(Protocol):
+    async def say(self, text: str) -> None: ...
+
+    async def ask(
+        self, question: str, *, secret: bool = False, default: str | None = None
+    ) -> str: ...
+
+
+@dataclass
+class ChatState:
+    session_id: str
+    model: str | None = None
+
+
+class WizardCancelled(Exception):
+    pass
+
+
+Handler = Callable[[str, ChatState, Prompter], Awaitable[None]]
+
+
+class CommandHandler:
+    def __init__(self, runtime: AgentRuntime) -> None:
+        self._runtime = runtime
+        self._commands: dict[str, tuple[Handler, str]] = {
+            "/help": (self._help, "список команд"),
+            "/models": (self._models, "доступные модели"),
+            "/model": (self._model, "показать или сменить модель этого чата: /model <имя>"),
+            "/default": (self._default, "сделать модель моделью по умолчанию: /default <имя>"),
+            "/add_provider": (self._add_provider, "добавить модель (пошаговый мастер)"),
+            "/remove_provider": (self._remove_provider, "удалить добавленную модель"),
+            "/check": (self._check, "проверить, что модель отвечает: /check <имя>"),
+            "/new": (self._new, "очистить историю этого чата"),
+        }
+
+    @property
+    def registry(self) -> ModelRegistry:
+        return self._runtime.models
+
+    @staticmethod
+    def is_command(text: str) -> bool:
+        return text.strip().startswith("/")
+
+    async def handle(self, text: str, state: ChatState, io: Prompter) -> None:
+        name, _, argument = text.strip().partition(" ")
+        command = self._commands.get(name.lower())
+        if command is None:
+            await io.say(f"Неизвестная команда {name}. Список команд: /help")
+            return
+        try:
+            await command[0](argument.strip(), state, io)
+        except WizardCancelled:
+            await io.say("Отменено.")
+        except ModelRegistryError as e:
+            await io.say(f"Ошибка: {e}")
+
+    def current_model(self, state: ChatState) -> str | None:
+        if state.model and state.model in self.registry.names():
+            return state.model
+        return self.registry.default_name
+
+    async def _help(self, argument: str, state: ChatState, io: Prompter) -> None:
+        lines = ["Команды:"]
+        lines += [f"  {name} — {description}" for name, (_, description) in self._commands.items()]
+        await io.say("\n".join(lines))
+
+    async def _models(self, argument: str, state: ChatState, io: Prompter) -> None:
+        infos = self.registry.profiles()
+        if not infos:
+            await io.say("Моделей нет. Добавьте: /add_provider")
+            return
+        current = self.current_model(state)
+        lines = ["Модели (→ — модель этого чата, * — по умолчанию):"]
+        lines += [_describe(info, current) for info in infos]
+        await io.say("\n".join(lines))
+
+    async def _model(self, argument: str, state: ChatState, io: Prompter) -> None:
+        if not argument:
+            await io.say(f"Модель этого чата: {self.current_model(state) or 'не выбрана'}")
+            return
+        self.registry.resolve(argument)
+        state.model = argument
+        await io.say(f"Модель этого чата: {argument}")
+
+    async def _default(self, argument: str, state: ChatState, io: Prompter) -> None:
+        if not argument:
+            await io.say(f"Модель по умолчанию: {self.registry.default_name or 'не задана'}")
+            return
+        self.registry.set_default(argument)
+        await io.say(f"Модель по умолчанию: {argument}")
+
+    async def _check(self, argument: str, state: ChatState, io: Prompter) -> None:
+        target = argument or self.current_model(state)
+        if not target:
+            await io.say("Укажите модель: /check <имя>")
+            return
+        info = next((i for i in self.registry.profiles() if i.profile.name == target), None)
+        if info is None:
+            await io.say(f"Модель '{target}' не найдена. Список: /models")
+            return
+        await io.say(f"Проверяю {target}…")
+        resolved = self.registry.resolve(target)
+        report = await check_profile(resolved.client, info.profile)
+        await io.say(("✓ " if report.ok else "✗ ") + report.message)
+
+    async def _new(self, argument: str, state: ChatState, io: Prompter) -> None:
+        await self._runtime.sessions.clear(state.session_id)
+        self._runtime.agent.context.forget(state.session_id)
+        await io.say("История этого чата очищена.")
+
+    async def _remove_provider(self, argument: str, state: ChatState, io: Prompter) -> None:
+        name = argument or await io.ask("Какую модель удалить?")
+        answer = await io.ask(f"Удалить модель '{name}'? [y/N]")
+        if answer.strip().lower() not in YES:
+            raise WizardCancelled
+        self.registry.remove(name)
+        if state.model == name:
+            state.model = None
+        await io.say(f"Модель '{name}' удалена.")
+
+    async def _add_provider(self, argument: str, state: ChatState, io: Prompter) -> None:
+        if not self.registry.can_add:
+            await io.say("Добавление моделей недоступно: хранилище профилей не подключено.")
+            return
+        await io.say(
+            "Добавление модели. Подойдёт любой OpenAI-совместимый провайдер "
+            "(Ollama, DeepSeek, Yandex AI Studio, vLLM, LM Studio и т.п.). "
+            "Пустой ответ — значение в скобках, «отмена» — выйти."
+        )
+        existing = set(self.registry.names())
+
+        def check_name(value: str) -> str | None:
+            if value in existing:
+                return f"Имя '{value}' уже занято"
+            return _field_error("name", value)
+
+        name = await _ask_valid(io, "Короткое имя модели (например, deepseek)", check_name)
+        base_url = await _ask_valid(
+            io,
+            "Адрес API (Ollama — http://localhost:11434/v1, DeepSeek — https://api.deepseek.com)",
+            lambda value: _field_error("base_url", value),
+            default=DEFAULT_BASE_URL,
+        )
+        model = await _ask_valid(
+            io,
+            "Название модели у провайдера (например, qwen3:14b или deepseek-flash)",
+            lambda value: None if value else "Название не может быть пустым",
+        )
+        api_key = (
+            await io.ask("API-ключ (для локальной модели оставьте пустым)", secret=True)
+        ).strip()
+        if api_key and not self.registry.can_store_keys:
+            await io.say(
+                "Чтобы безопасно хранить ключи, в .env нужен мастер-ключ шифрования. "
+                "Добавьте строку и перезапустите ассистента:\n"
+                f"ASSISTANT_SECRET_KEY={generate_secret_key()}"
+            )
+            return
+        window = await _ask_valid(
+            io,
+            "Размер окна контекста в токенах (смотрите в документации модели)",
+            _check_window,
+            default=str(DEFAULT_CONTEXT_WINDOW),
+        )
+
+        profile = ModelProfile(
+            name=name, base_url=base_url, model=model, context_window=int(window)
+        )
+        await io.say("Проверяю: отправляю тестовый запрос с вызовом инструмента…")
+        report = await self.registry.add(profile, api_key or None)
+        if not report.ok:
+            await io.say(f"✗ Модель не добавлена. {report.message}")
+            return
+        await io.say(f"✓ Модель '{name}' добавлена. {report.message}")
+        answer = await io.ask("Переключить этот чат на неё? [Y/n]")
+        if answer.strip().lower() in {"", *YES}:
+            state.model = name
+            await io.say(f"Модель этого чата: {name}")
+
+
+async def _ask_valid(
+    io: Prompter,
+    question: str,
+    validate: Callable[[str], str | None],
+    default: str | None = None,
+) -> str:
+    for _ in range(MAX_ATTEMPTS):
+        value = (await io.ask(question, default=default)).strip()
+        if value.lower() in {"отмена", "cancel", "/cancel"}:
+            raise WizardCancelled
+        if not value and default is not None:
+            value = default
+        error = validate(value)
+        if error is None:
+            return value
+        await io.say(error)
+    raise WizardCancelled
+
+
+def _field_error(field: str, value: str) -> str | None:
+    probe = {"name": "probe", "base_url": "http://probe", "model": "probe"}
+    probe[field] = value
+    try:
+        ModelProfile.model_validate(probe)
+    except ValidationError as e:
+        return "; ".join(str(err["msg"]).removeprefix("Value error, ") for err in e.errors())
+    return None
+
+
+def _check_window(value: str) -> str | None:
+    if not value.isdigit() or int(value) < 1024:
+        return "Нужно целое число не меньше 1024"
+    return None
+
+
+def _describe(info: ProfileInfo, current: str | None) -> str:
+    p = info.profile
+    marks = ("→" if p.name == current else " ") + ("*" if info.is_default else " ")
+    source = "models.toml" if info.source == "file" else "добавлена"
+    key = info.masked_key or "без ключа"
+    if not info.has_key and p.api_key_env:
+        key = f"нет ключа: задайте {p.api_key_env}"
+    return (
+        f"{marks} {p.name}: {p.model} @ {p.base_url} | окно {p.context_window} | {source} | {key}"
+    )

@@ -1,0 +1,79 @@
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, cast
+
+from pydantic import AliasChoices, Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        env_prefix="ASSISTANT_",
+        extra="ignore",
+        populate_by_name=True,
+    )
+
+    llm_base_url: str = Field(
+        default="http://localhost:11434/v1",
+        validation_alias=AliasChoices("ASSISTANT_LLM_BASE_URL", "OPENAI_BASE_URL", "llm_base_url"),
+    )
+    llm_api_key: SecretStr = Field(
+        default=SecretStr("ollama"),
+        validation_alias=AliasChoices("ASSISTANT_LLM_API_KEY", "OPENAI_API_KEY", "llm_api_key"),
+    )
+    llm_model: str = Field(
+        default="qwen3:14b",
+        validation_alias=AliasChoices("ASSISTANT_LLM_MODEL", "MODEL", "llm_model"),
+    )
+    llm_temperature: float | None = 0.0
+    llm_context_window: int = 16_384
+    llm_timeout_s: float = 120.0
+    llm_max_retries: int = 2
+
+    models_file: Path = Path("models.toml")
+    default_model: str | None = None
+    secret_key: SecretStr | None = None
+    env_file_path: Path | None = Path(".env")
+
+    workdir: Path = Path(".")
+    data_dir: Path = Path(".assistant")
+    system_prompt: str | None = None
+
+    skills_dir: Path = Path("skills")
+    memory_recall_limit: int = 5
+    context_compact_after_tokens: int | None = None
+    context_max_tokens: int | None = None
+    context_keep_recent_steps: int = 2
+    context_summarize: bool = True
+    context_summary_model: str | None = None
+
+    tool_timeout_s: float = 300.0
+    tool_max_output_chars: int = 20_000
+    command_timeout_s: float = 120.0
+    builtin_tools: bool = True
+
+    @classmethod
+    def load(cls, env_file: Path | None = Path(".env"), **overrides: Any) -> Settings:
+        create = cast(Callable[..., Settings], cls)
+        settings = create(_env_file=env_file, **overrides)
+        settings.env_file_path = env_file
+        return settings
+
+    def resolved_workdir(self) -> Path:
+        return self.workdir.resolve()
+
+    def resolved_data_dir(self) -> Path:
+        return self._inside_workdir(self.data_dir)
+
+    def resolved_skills_dir(self) -> Path:
+        return self._inside_workdir(self.skills_dir)
+
+    def resolved_models_file(self) -> Path:
+        return self._inside_workdir(self.models_file)
+
+    def _inside_workdir(self, path: Path) -> Path:
+        return path if path.is_absolute() else self.resolved_workdir() / path

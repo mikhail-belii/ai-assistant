@@ -1,0 +1,193 @@
+import asyncio
+from pathlib import Path
+
+from assistant.app import Plugins, build_runtime
+from assistant.config import Settings
+from assistant.core.contracts import MemoryItem, RunFinished, Task
+from assistant.core.tools import StaticToolProvider
+from assistant.harness import InMemorySessionStore, read_trace
+from assistant.testing import (
+    EchoTool,
+    FakeLLMClient,
+    InMemoryMemoryStore,
+    call,
+    reply_text,
+    reply_tool_calls,
+)
+
+
+def make_settings(tmp_path: Path) -> Settings:
+    return Settings.load(None, workdir=tmp_path)
+
+
+async def test_build_runtime_runs_task_and_writes_trace(tmp_path: Path) -> None:
+    llm = FakeLLMClient([reply_tool_calls(call("echo", text="плагин")), reply_text("готово")])
+    plugins = Plugins(
+        tool_providers=[StaticToolProvider([EchoTool()])],
+        session_store=InMemorySessionStore(),
+        llm=llm,
+    )
+
+    runtime = await build_runtime(make_settings(tmp_path), plugins)
+    async with runtime:
+        handle = await runtime.submit(Task(text="проверка"))
+        result = await asyncio.wait_for(handle.result(), timeout=5)
+
+    assert isinstance(result, RunFinished)
+    assert result.answer == "готово"
+    tool_names = [t.name for t in llm.requests[0].tools]
+    assert tool_names == ["list_files", "read_file", "run_command", "echo"]
+    trace = read_trace(tmp_path / ".assistant" / "traces" / f"{handle.task.id}.jsonl")
+    assert trace[-1].type == "run_finished"
+
+
+async def test_builtin_tools_can_be_disabled(tmp_path: Path) -> None:
+    settings = Settings.load(None, workdir=tmp_path, builtin_tools=False)
+    llm = FakeLLMClient([reply_text("ok")])
+
+    runtime = await build_runtime(settings, Plugins(llm=llm, session_store=InMemorySessionStore()))
+    async with runtime:
+        await (await runtime.submit(Task(text="x"))).result()
+
+    assert llm.requests[0].tools == []
+
+
+async def test_system_prompt_mentions_environment(tmp_path: Path) -> None:
+    llm = FakeLLMClient([reply_text("ok")])
+
+    runtime = await build_runtime(
+        make_settings(tmp_path), Plugins(llm=llm, session_store=InMemorySessionStore())
+    )
+    async with runtime:
+        await (await runtime.submit(Task(text="x"))).result()
+
+    system = llm.requests[0].messages[0].content
+    assert "ОС" in system
+    assert "секретами" in system
+
+
+def test_settings_accept_existing_env_names(tmp_path: Path) -> None:
+    env = tmp_path / ".env"
+    env.write_text(
+        "OPENAI_BASE_URL=https://api.deepseek.com\n"
+        "OPENAI_API_KEY=sk-secret\n"
+        "MODEL=deepseek-flash\n"
+        "ASSISTANT_COMMAND_TIMEOUT_S=30\n",
+        encoding="utf-8",
+    )
+
+    settings = Settings.load(env)
+
+    assert settings.llm_base_url == "https://api.deepseek.com"
+    assert settings.llm_model == "deepseek-flash"
+    assert settings.llm_api_key.get_secret_value() == "sk-secret"
+    assert "sk-secret" not in repr(settings)
+    assert settings.command_timeout_s == 30
+
+
+async def test_skills_folder_is_picked_up_automatically(tmp_path: Path) -> None:
+    skill = tmp_path / "skills" / "run-tests"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: run-tests\ndescription: Как запускать тесты\n---\nТекст", encoding="utf-8"
+    )
+    llm = FakeLLMClient([reply_text("ok")])
+
+    runtime = await build_runtime(
+        make_settings(tmp_path), Plugins(llm=llm, session_store=InMemorySessionStore())
+    )
+    async with runtime:
+        await (await runtime.submit(Task(text="x"))).result()
+
+    assert "load_skill" in [t.name for t in llm.requests[0].tools]
+    assert "- run-tests: Как запускать тесты" in llm.requests[0].messages[0].content
+
+
+async def test_memory_plugin_adds_memory_section(tmp_path: Path) -> None:
+    memory = InMemoryMemoryStore([MemoryItem(text="Владелец любит краткие ответы")])
+    llm = FakeLLMClient([reply_text("ok")])
+
+    runtime = await build_runtime(
+        make_settings(tmp_path),
+        Plugins(llm=llm, session_store=InMemorySessionStore(), memory_store=memory),
+    )
+    async with runtime:
+        await (await runtime.submit(Task(text="Какие ответы любит владелец?"))).result()
+
+    system = llm.requests[0].messages[0].content
+    assert "## Что ты помнишь" in system
+    assert "краткие ответы" in system
+    assert "load_skill" not in [t.name for t in llm.requests[0].tools]
+
+
+async def test_summary_model_setting_routes_summaries_to_cheap_model(tmp_path: Path) -> None:
+    from collections.abc import Sequence
+
+    from assistant.core.contracts import (
+        ContextCompacted,
+        GenerationSettings,
+        LLMClient,
+        LLMResponse,
+        Message,
+        ToolSpec,
+        Usage,
+    )
+    from assistant.core.models import ModelProfile, ModelRegistry
+
+    big = "y" * 6000
+    calls: list[str] = []
+
+    class Client:
+        def __init__(self, name: str, replies: list[LLMResponse]) -> None:
+            self.name = name
+            self.replies = replies
+
+        async def complete(
+            self,
+            messages: Sequence[Message],
+            tools: Sequence[ToolSpec],
+            settings: GenerationSettings,
+        ) -> LLMResponse:
+            calls.append(f"{self.name}:{'tools' if tools else 'summary'}")
+            if not tools:
+                return reply_text("- сводка", usage=Usage(input_tokens=1))
+            return self.replies.pop(0)
+
+    main = Client(
+        "main",
+        [
+            reply_tool_calls(call("echo", "a", text=big)),
+            reply_tool_calls(call("echo", "b", text=big)),
+            reply_text("ок"),
+        ],
+    )
+    cheap = Client("cheap", [])
+    clients: dict[str, LLMClient] = {"main": main, "cheap": cheap}
+    registry = ModelRegistry(
+        [
+            ModelProfile(name="main", base_url="http://m/v1", model="big", context_window=4096),
+            ModelProfile(name="cheap", base_url="http://c/v1", model="small"),
+        ],
+        file_default="main",
+        client_factory=lambda profile, key: clients[profile.name],
+        environ={},
+    )
+    settings = Settings.load(
+        None, workdir=tmp_path, context_summary_model="cheap", context_keep_recent_steps=1
+    )
+
+    runtime = await build_runtime(
+        settings,
+        Plugins(
+            models=registry,
+            tool_providers=[StaticToolProvider([EchoTool()])],
+            session_store=InMemorySessionStore(),
+        ),
+    )
+    async with runtime:
+        handle = await runtime.submit(Task(text="эхо"))
+        events = [e async for e in handle.events()]
+
+    assert any(isinstance(e, ContextCompacted) and e.method == "summary" for e in events)
+    assert "cheap:summary" in calls
+    assert "main:summary" not in calls
