@@ -6,6 +6,8 @@ import json
 import logging
 from pathlib import Path
 
+from aiogram import Bot
+
 from assistant.app import Plugins, build_runtime
 from assistant.config import Settings
 from assistant.core.contracts import (
@@ -22,7 +24,9 @@ from assistant.core.contracts import (
     ToolCall,
     ToolCallFinished,
 )
+from assistant.core.runtime import AgentRuntime
 from assistant.interfaces.commands import ChatState, CommandHandler
+from assistant.interfaces.telegram import TelegramInterface
 
 CLI_SESSION_ID = "console"
 YES = {"y", "yes", "д", "да"}
@@ -89,35 +93,52 @@ def show(event: AgentEvent) -> None:
 
 async def run_cli(env_file: Path = Path(".env")) -> None:
     settings = Settings.load(env_file)
-    runtime = await build_runtime(settings, Plugins(owner_approval=ConsoleApprovalHandler()))
+    console_approval = ConsoleApprovalHandler()
+    secret = settings.telegram_bot_token
+    token = secret.get_secret_value().strip() if secret is not None else ""
+    if token:
+        if settings.telegram_owner_id is None or settings.telegram_owner_id <= 0:
+            raise SystemExit("Укажи числовой ASSISTANT_TELEGRAM_OWNER_ID в .env.")
+        async with Bot(token) as bot:
+            telegram = TelegramInterface(bot, settings.telegram_owner_id, console_approval)
+            runtime = await build_runtime(settings, Plugins(owner_approval=telegram))
+            async with runtime, telegram.polling(runtime, CLI_SESSION_ID):
+                await console_loop(runtime)
+        return
+
+    runtime = await build_runtime(settings, Plugins(owner_approval=console_approval))
+    async with runtime:
+        await console_loop(runtime)
+
+
+async def console_loop(runtime: AgentRuntime) -> None:
     commands = CommandHandler(runtime)
     io = ConsolePrompter()
     state = ChatState(session_id=CLI_SESSION_ID)
 
-    async with runtime:
-        history = await runtime.sessions.load(state.session_id)
-        print(
-            f"Модель: {commands.current_model(state) or 'не настроена'}. "
-            f"В истории чата {len(history)} сообщений."
-        )
-        print("Команды: /help. Выход: /exit.\n")
+    history = await runtime.sessions.load(state.session_id)
+    print(
+        f"Модель: {commands.current_model(state) or 'не настроена'}. "
+        f"В истории чата {len(history)} сообщений."
+    )
+    print("Команды: /help. Выход: /exit.\n")
 
-        while True:
-            text = (await asyncio.to_thread(input, "Вы: ")).strip()
-            if not text:
-                continue
-            if text == "/exit":
-                break
-            if CommandHandler.is_command(text):
-                await commands.handle(text, state, io)
-                print()
-                continue
-
-            task = Task(text=text, session_id=state.session_id, model=state.model)
-            handle = await runtime.submit(task)
-            async for event in handle.events():
-                show(event)
+    while True:
+        text = (await asyncio.to_thread(input, "Вы: ")).strip()
+        if not text:
+            continue
+        if text == "/exit":
+            break
+        if CommandHandler.is_command(text):
+            await commands.handle(text, state, io)
             print()
+            continue
+
+        task = Task(text=text, session_id=state.session_id, model=state.model)
+        handle = await runtime.submit(task)
+        async for event in handle.events():
+            show(event)
+        print()
 
 
 def main() -> None:

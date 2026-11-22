@@ -1,0 +1,163 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import asynccontextmanager, suppress
+from uuid import uuid4
+
+from aiogram import Bot, Dispatcher, F
+from aiogram.exceptions import TelegramAPIError
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+
+from assistant.core.contracts import ApprovalHandler, Decision, RiskLevel, RunFailed, Task, ToolCall
+from assistant.core.runtime import AgentRuntime
+from assistant.interfaces.commands import ChatState, CommandHandler
+
+
+async def send_text(bot: Bot, chat_id: int, text: str) -> None:
+    # Leave room for supplementary Unicode characters in the Telegram length limit.
+    for offset in range(0, len(text), 2000):
+        await bot.send_message(chat_id, text[offset : offset + 2000])
+
+
+class TelegramPrompter:
+    def __init__(self, bot: Bot, chat_id: int) -> None:
+        self.bot = bot
+        self.chat_id = chat_id
+
+    async def say(self, text: str) -> None:
+        await send_text(self.bot, self.chat_id, text)
+
+    async def ask(self, question: str, *, secret: bool = False, default: str | None = None) -> str:
+        raise RuntimeError("Интерактивный мастер доступен только в CLI.")
+
+
+class TelegramInterface:
+    def __init__(self, bot: Bot, owner_id: int, console_approval: ApprovalHandler) -> None:
+        self.bot = bot
+        self.owner_id = owner_id
+        self.console_approval = console_approval
+        self.dispatcher = Dispatcher()
+        self._chats: dict[str, int] = {}
+        self._pending: dict[str, tuple[int, asyncio.Future[Decision]]] = {}
+
+    @asynccontextmanager
+    async def polling(self, runtime: AgentRuntime, session_id: str) -> AsyncGenerator[None]:
+        self.dispatcher.message.register(
+            self._message_handler(runtime, ChatState(session_id=session_id)),
+            F.chat.type == "private",
+            F.from_user.id == self.owner_id,
+            F.text,
+        )
+        self.dispatcher.callback_query.register(
+            self._confirm, F.from_user.id == self.owner_id, F.data.startswith("approval:")
+        )
+        identity = await self.bot.get_me()
+        print(f"Telegram: https://t.me/{identity.username}")
+        polling = asyncio.create_task(
+            self.dispatcher.start_polling(  # pyright: ignore[reportUnknownMemberType]
+                self.bot,
+                handle_signals=False,
+                close_bot_session=False,
+                allowed_updates=["message", "callback_query"],
+            )
+        )
+        try:
+            yield
+        finally:
+            if not polling.done():
+                try:
+                    await self.dispatcher.stop_polling()
+                except RuntimeError:
+                    polling.cancel()
+            with suppress(asyncio.CancelledError):
+                await polling
+
+    def _message_handler(
+        self, runtime: AgentRuntime, state: ChatState
+    ) -> Callable[[Message], Awaitable[None]]:
+        commands = CommandHandler(runtime)
+
+        async def handle(message: Message) -> None:
+            text = (message.text or "").strip()
+            if not text:
+                return
+            chat_id = message.chat.id
+            if CommandHandler.is_command(text):
+                command, _, argument = text.partition(" ")
+                name = command.split("@", 1)[0].lower()
+                if name == "/start":
+                    await message.answer("Ассистент готов. Отправь поручение или открой /help.")
+                elif name == "/help":
+                    await message.answer("Команды Telegram: /start, /models, /model, /check, /new.")
+                elif name in {"/models", "/model", "/check", "/new"}:
+                    if name == "/new" and not runtime.is_idle():
+                        await message.answer("Дождись завершения задач перед очисткой истории.")
+                        return
+                    await commands.handle(
+                        f"{name} {argument}", state, TelegramPrompter(self.bot, chat_id)
+                    )
+                else:
+                    await message.answer("Команда недоступна в Telegram. Список команд: /help.")
+                return
+
+            task = Task(text=text, session_id=state.session_id, model=state.model)
+            self._chats[task.id] = chat_id
+            try:
+                handle = await runtime.submit(task)
+                result = await handle.result()
+                if isinstance(result, RunFailed):
+                    await message.answer(f"Задача завершилась ошибкой. Трейс: {task.id}")
+                else:
+                    await send_text(self.bot, chat_id, result.answer or "Задача завершена.")
+            finally:
+                self._chats.pop(task.id, None)
+
+        return handle
+
+    async def request(self, task: Task, call: ToolCall, risk: RiskLevel) -> Decision:
+        chat_id = self._chats.get(task.id)
+        if chat_id is None:
+            return await self.console_approval.request(task, call, risk)
+
+        key = uuid4().hex
+        future = asyncio.get_running_loop().create_future()
+        self._pending[key] = chat_id, future
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="Разрешить", callback_data=f"approval:{key}:yes"),
+            InlineKeyboardButton(text="Отклонить", callback_data=f"approval:{key}:no"),
+        ]])
+        message = None
+        try:
+            details = json.dumps(call.arguments, ensure_ascii=False, indent=2)
+            description = f"Запрос {key[:8]} · {call.name} ({risk})\n{details}"
+            await send_text(self.bot, chat_id, description)
+            message = await self.bot.send_message(
+                chat_id, f"Разрешить действие {key[:8]}?", reply_markup=keyboard
+            )
+            return await asyncio.wait_for(future, timeout=120)
+        except TimeoutError:
+            return Decision.deny("Владелец не ответил вовремя.")
+        except TelegramAPIError:
+            return Decision.deny("Не удалось отправить запрос подтверждения в Telegram.")
+        finally:
+            self._pending.pop(key, None)
+            if message is not None:
+                with suppress(TelegramAPIError):
+                    await message.edit_reply_markup(reply_markup=None)
+
+    async def _confirm(self, query: CallbackQuery) -> None:
+        _, _, payload = (query.data or "").partition(":")
+        key, _, value = payload.partition(":")
+        pending = self._pending.get(key)
+        if pending is None or query.message is None or value not in {"yes", "no"}:
+            await query.answer("Запрос уже закрыт.")
+            return
+        chat_id, future = pending
+        if query.from_user.id != self.owner_id or query.message.chat.id != chat_id or future.done():
+            await query.answer("Запрос недоступен.")
+            return
+        decision = Decision.approve() if value == "yes" else Decision.deny("Отказ владельца.")
+        future.set_result(decision)
+        await query.answer("Разрешено." if value == "yes" else "Отклонено.")
