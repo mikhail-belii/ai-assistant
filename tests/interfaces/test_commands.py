@@ -209,3 +209,36 @@ async def test_check_and_new(tmp_path: Path, state: ChatState) -> None:
 
     assert "✓" in io.output
     assert await runtime.sessions.load("chat") == []
+
+
+async def test_logs_show_current_level(tmp_path: Path, state: ChatState) -> None:
+    _, commands = await make(tmp_path)
+    io = ScriptedPrompter()
+
+    await commands.handle("/logs", state, io)
+
+    assert "Текущий уровень логирования:" in io.output
+
+
+async def test_logs_set_level(tmp_path: Path, state: ChatState) -> None:
+    _, commands = await make(tmp_path)
+    io = ScriptedPrompter()
+
+    await commands.handle("/logs debug", state, io)
+    assert "Уровень логирования изменён на debug" in io.output
+
+    await commands.handle("/logs", state, io)
+    assert "debug" in io.output.lower()
+
+    await commands.handle("/logs warning", state, io)
+    assert "Уровень логирования изменён на warning" in io.output
+
+
+async def test_logs_invalid_level(tmp_path: Path, state: ChatState) -> None:
+    _, commands = await make(tmp_path)
+    io = ScriptedPrompter()
+
+    await commands.handle("/logs foobar", state, io)
+
+    assert "Неизвестный уровень 'foobar" in io.output
+    assert "debug" in io.output

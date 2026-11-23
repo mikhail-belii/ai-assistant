@@ -9,6 +9,7 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel
 
+from assistant.core.contracts.context import MemoryStore
 from assistant.core.contracts.sandbox import Sandbox
 from assistant.core.contracts.tasks import Task
 
@@ -57,6 +58,7 @@ class ToolContext:
     task: Task
     workdir: Path
     sandbox: Sandbox | None = None
+    memory_store: MemoryStore | None = None
 
     def require_sandbox(self) -> Sandbox:
         if self.sandbox is None:

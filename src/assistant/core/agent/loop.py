@@ -18,6 +18,7 @@ from assistant.core.contracts import (
     GenerationSettings,
     LLMClient,
     LLMResponded,
+    MemoryStore,
     Message,
     RunFailed,
     RunFinished,
@@ -57,6 +58,7 @@ class Agent:
         models: ModelResolver | None = None,
         summarize: bool = True,
         summary_model: str | None = None,
+        memory_store: MemoryStore | None = None,
     ) -> None:
         if models is None and (llm is None or settings is None):
             raise ValueError("Агенту нужен либо реестр моделей (models), либо llm и settings")
@@ -71,6 +73,7 @@ class Agent:
         self._context = context or ContextManager()
         self._summarize = summarize
         self._summary_model = summary_model
+        self._memory_store = memory_store
 
     @property
     def tools(self) -> ToolRegistry:
@@ -103,7 +106,9 @@ class Agent:
         messages = [Message.system(system_prompt), *history, user_message]
         history_end = 1 + len(history)
         new_messages = [user_message]
-        ctx = ToolContext(task=task, workdir=self._workdir, sandbox=self._sandbox)
+        ctx = ToolContext(
+            task=task, workdir=self._workdir, sandbox=self._sandbox, memory_store=self._memory_store
+        )
         specs = self._tools.specs()
         overhead = raw_text_tokens(json.dumps([s.model_dump() for s in specs], ensure_ascii=False))
         summary_state = self._context.initial_state(task.session_id, history)

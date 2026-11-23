@@ -29,9 +29,17 @@ class MemoryItem(BaseModel):
     text: str
     tags: list[str] = Field(default_factory=list[str])
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    session_id: str | None = None
+    task_text: str | None = None
+    category: str = "general"
+    score: float = 1.0
 
 
 class MemoryStore(Protocol):
     async def recall(self, query: str, limit: int = 5) -> list[MemoryItem]: ...
 
     async def remember(self, item: MemoryItem) -> None: ...
+
+    async def forget_by_query(self, query: str, limit: int = 10) -> int: ...
+
+    async def clear_all(self) -> int: ...

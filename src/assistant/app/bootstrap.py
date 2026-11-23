@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import logging
 import os
 import platform
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from dotenv import dotenv_values
 
@@ -14,6 +16,7 @@ from assistant.core.context import (
     ContextManager,
     LoadSkillTool,
     MemoryContributor,
+    MemoryPolicyContributor,
     SkillsContributor,
 )
 from assistant.core.contracts import (
@@ -46,9 +49,18 @@ from assistant.harness import (
     SqliteSessionStore,
 )
 from assistant.skills import DirectorySkillCatalog
-from assistant.tools_builtin import ListFilesTool, ReadFileTool, RunCommandTool
+from assistant.tools_builtin import (
+    ClearAllTool,
+    ForgetTool,
+    ListFilesTool,
+    ReadFileTool,
+    RememberTool,
+    RunCommandTool,
+)
 
 LEGACY_PROFILE_NAME = "default"
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -89,9 +101,61 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
     if catalog is None and settings.resolved_skills_dir().is_dir():
         catalog = DirectorySkillCatalog(settings.resolved_skills_dir())
 
+    # Создаём memory store
+    memory_store = plugins.memory_store
+    if memory_store is None and settings.memory_enabled:
+        from assistant.core.models.embedders import load_embedders_file
+        from assistant.memory import ChromaMemoryStore
+        from assistant.memory.embedder import OpenAICompatibleEmbedder
+
+        embedders_file = load_embedders_file(
+            settings.resolved_models_file().parent / settings.memory_embedders_file
+        )
+        default_embedder = embedders_file.default
+
+        profile = None
+        if default_embedder:
+            for p in embedders_file.profiles:
+                if p.name == default_embedder:
+                    profile = p
+                    break
+
+        if profile is not None:
+            api_key = profile.api_key
+            if api_key is None and profile.api_key_env:
+                api_key = os.environ.get(profile.api_key_env)
+            # Для локальных моделей (Ollama) ключ может отсутствовать
+            embedder = OpenAICompatibleEmbedder(
+                model=profile.model,
+                base_url=profile.base_url,
+                api_key=api_key or "ollama",
+            )
+        else:
+            logger.warning(
+                "Embedding-профиль '%s' не найден в %s; память отключена",
+                default_embedder,
+                settings.memory_embedders_file,
+            )
+            embedder = None
+
+        if embedder is not None:
+            memory_store = ChromaMemoryStore(
+                data_dir=data_dir,
+                embedder=embedder,
+                max_items=settings.memory_max_items,
+                collection_name=settings.memory_collection_name,
+                recall_threshold=settings.memory_recall_threshold,
+            )
+            plugins.memory_store = memory_store
+
     providers: list[ToolProvider] = []
     if settings.builtin_tools:
-        providers.append(StaticToolProvider([ListFilesTool(), ReadFileTool(), RunCommandTool()]))
+        tools_list: list[Any] = [ListFilesTool(), ReadFileTool(), RunCommandTool()]
+        if memory_store is not None:
+            tools_list.append(RememberTool(memory_store))  # type: ignore[arg-type]
+            tools_list.append(ForgetTool(memory_store))  # type: ignore[arg-type]
+            tools_list.append(ClearAllTool(memory_store))  # type: ignore[arg-type]
+        providers.append(StaticToolProvider(tools_list))
     if catalog is not None:
         providers.append(StaticToolProvider([LoadSkillTool(catalog)]))
     providers.extend(plugins.tool_providers)
@@ -117,6 +181,7 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
         models=models,
         summarize=settings.context_summarize,
         summary_model=settings.context_summary_model,
+        memory_store=memory_store,
     )
 
     sessions = plugins.session_store or SqliteSessionStore(data_dir / "sessions.db")
@@ -184,6 +249,7 @@ def build_context(
         contributors.append(SkillsContributor(catalog))
     contributors.extend(plugins.context_contributors)
     if plugins.memory_store is not None:
+        contributors.append(MemoryPolicyContributor())
         contributors.append(
             MemoryContributor(plugins.memory_store, limit=settings.memory_recall_limit)
         )
