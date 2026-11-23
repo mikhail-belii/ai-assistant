@@ -37,6 +37,8 @@ class Settings(BaseSettings):
     models_file: Path = Path("models.toml")
     default_model: str | None = None
     secret_key: SecretStr | None = None
+    telegram_bot_token: SecretStr | None = None
+    telegram_owner_id: int | None = None
     env_file_path: Path | None = Path(".env")
 
     workdir: Path = Path(".")
