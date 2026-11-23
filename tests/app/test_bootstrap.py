@@ -26,6 +26,9 @@ async def test_build_runtime_runs_task_and_writes_trace(tmp_path: Path) -> None:
         tool_providers=[StaticToolProvider([EchoTool()])],
         session_store=InMemorySessionStore(),
         llm=llm,
+        # Без embedder-профиля bootstrap не создаёт Chroma-память, поэтому
+        # подставляем in-memory реализацию, чтобы проверить набор инструментов.
+        memory_store=InMemoryMemoryStore(),
     )
 
     runtime = await build_runtime(make_settings(tmp_path), plugins)
@@ -36,7 +39,16 @@ async def test_build_runtime_runs_task_and_writes_trace(tmp_path: Path) -> None:
     assert isinstance(result, RunFinished)
     assert result.answer == "готово"
     tool_names = [t.name for t in llm.requests[0].tools]
-    assert tool_names == ["list_files", "read_file", "run_command", "echo"]
+    expected = [
+        "list_files",
+        "read_file",
+        "run_command",
+        "remember",
+        "forget",
+        "clear_all",
+        "echo",
+    ]
+    assert tool_names == expected
     trace = read_trace(tmp_path / ".assistant" / "traces" / f"{handle.task.id}.jsonl")
     assert trace[-1].type == "run_finished"
 
@@ -115,6 +127,9 @@ async def test_memory_plugin_adds_memory_section(tmp_path: Path) -> None:
         await (await runtime.submit(Task(text="Какие ответы любит владелец?"))).result()
 
     system = llm.requests[0].messages[0].content
+    assert "## Долговременная память" in system
+    assert "проактивно" in system or "без просьбы" in system
+    assert system.index("## Долговременная память") < system.index("## Что ты помнишь")
     assert "## Что ты помнишь" in system
     assert "краткие ответы" in system
     assert "load_skill" not in [t.name for t in llm.requests[0].tools]

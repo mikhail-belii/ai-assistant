@@ -3,6 +3,7 @@ from assistant.core.context.contributors import (
     LoadSkillArgs,
     LoadSkillTool,
     MemoryContributor,
+    MemoryPolicyContributor,
     SkillsContributor,
     StaticSection,
 )
@@ -36,6 +37,7 @@ __all__ = [
     "LoadSkillArgs",
     "LoadSkillTool",
     "MemoryContributor",
+    "MemoryPolicyContributor",
     "PreparedContext",
     "SkillsContributor",
     "StaticSection",

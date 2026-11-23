@@ -8,9 +8,7 @@ wheels/
 
 # Virtual environments
 .venv
-/.env
-/.env.*
-!/.env.example
+.env
 
-/.assistant/
-/.idea/
+.assistant/
+.idea/

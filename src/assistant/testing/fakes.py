@@ -174,17 +174,47 @@ class SleepTool(Tool[SleepArgs]):
 
 class InMemoryMemoryStore:
     def __init__(self, items: Iterable[MemoryItem] = ()) -> None:
-        self.items = list(items)
+        self.items: list[MemoryItem] = list(items)
 
     async def recall(self, query: str, limit: int = 5) -> list[MemoryItem]:
-        words = {w.lower().strip(".,!?") for w in query.split() if len(w) > 3}
-        scored = [
-            (sum(w in item.text.lower() for w in words), index, item)
-            for index, item in enumerate(self.items)
-        ]
-        relevant = [entry for entry in scored if entry[0] > 0]
-        relevant.sort(key=lambda entry: (-entry[0], entry[1]))
-        return [item for _, _, item in relevant[:limit]]
+        words = {w.lower().strip(".,!?:;") for w in query.split() if len(w) > 2}
+        scored: list[tuple[float, int, MemoryItem]] = []
+        for index, item in enumerate(self.items):
+            score = 0.0
+            item_words = {w.lower().strip(".,!?:;") for w in item.text.split()}
+            # Word overlap
+            if words:
+                overlap = len(words & item_words)
+                score += overlap
+            # Tag match
+            item_tags = {t.lower() for t in item.tags}
+            tag_overlap = len(words & item_tags)
+            score += tag_overlap * 2
+            # Category bonus
+            if item.category != "general":
+                score += 0.5
+            if score > 0:
+                scored.append((score, index, item))
+        scored.sort(key=lambda entry: (-entry[0], entry[1]))
+        result: list[MemoryItem] = []
+        for score, _, item in scored[:limit]:
+            item_with_score = item.model_copy()
+            item_with_score.score = score
+            result.append(item_with_score)
+        return result
 
     async def remember(self, item: MemoryItem) -> None:
         self.items.append(item)
+
+    async def forget_by_query(self, query: str, limit: int = 10) -> int:
+        matching = await self.recall(query, limit=limit)
+        if not matching:
+            return 0
+        ids_to_remove = {item.id for item in matching}
+        self.items = [item for item in self.items if item.id not in ids_to_remove]
+        return len(matching)
+
+    async def clear_all(self) -> int:
+        count = len(self.items)
+        self.items.clear()
+        return count

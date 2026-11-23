@@ -5,6 +5,7 @@ from assistant.core.context import (
     COMPACTED_MARKER,
     ContextLimits,
     ContextManager,
+    MemoryPolicyContributor,
     StaticSection,
     estimate_tokens,
 )
@@ -55,6 +56,18 @@ async def test_system_prompt_is_assembled_in_order_and_skips_broken_parts() -> N
     prompt = await manager.build_system_prompt("База", Task(text="x"))
 
     assert prompt == "База\n\n## Первый\n\n## Второй"
+
+
+async def test_memory_policy_is_present_without_saved_items() -> None:
+    manager = ContextManager([MemoryPolicyContributor()])
+
+    prompt = await manager.build_system_prompt("База", Task(text="x"))
+
+    assert "## Долговременная память" in prompt
+    assert "remember" in prompt
+    assert "preference" in prompt
+    assert "error" in prompt
+    assert "без просьбы" in prompt
 
 
 async def test_small_context_is_untouched() -> None:

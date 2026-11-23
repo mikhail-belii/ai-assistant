@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
@@ -55,6 +56,7 @@ class CommandHandler:
             "/remove_provider": (self._remove_provider, "удалить добавленную модель"),
             "/check": (self._check, "проверить, что модель отвечает: /check <имя>"),
             "/new": (self._new, "очистить историю этого чата"),
+            "/logs": (self._logs, "уровень видимости логов: /logs [debug/info/warning/error]"),
         }
 
     @property
@@ -131,6 +133,29 @@ class CommandHandler:
         await self._runtime.sessions.clear(state.session_id)
         self._runtime.agent.context.forget(state.session_id)
         await io.say("История этого чата очищена.")
+
+    async def _logs(self, argument: str, state: ChatState, io: Prompter) -> None:
+        level_map: dict[str, int] = {
+            "debug": logging.DEBUG,
+            "info": logging.INFO,
+            "warning": logging.WARNING,
+            "error": logging.ERROR,
+            "critical": logging.CRITICAL,
+        }
+        if not argument:
+            current = logging.getLevelName(logging.root.level)
+            await io.say(f"Текущий уровень логирования: {current.lower()}")
+            return
+        level_name = argument.lower()
+        level = level_map.get(level_name)
+        if level is None:
+            available = ", ".join(level_map.keys())
+            await io.say(
+                f"Неизвестный уровень '{argument}'. Доступные: {available}"
+            )
+            return
+        logging.root.setLevel(level)
+        await io.say(f"Уровень логирования изменён на {level_name.lower()}")
 
     async def _remove_provider(self, argument: str, state: ChatState, io: Prompter) -> None:
         name = argument or await io.ask("Какую модель удалить?")

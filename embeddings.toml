@@ -1,0 +1,21 @@
+default = "ollama"
+
+# Локальная модель через Ollama (без API ключа)
+[embedders.ollama]
+description = "nomic-embed-text через Ollama"
+base_url = "http://localhost:11434"
+model = "nomic-embed-text"
+
+# Через OpenAI API (с API ключом из переменной окружения)
+[embedders.openai]
+description = "text-embedding-3-small через OpenAI"
+base_url = "https://api.openai.com/v1"
+model = "text-embedding-3-small"
+api_key_env = "OPENAI_API_KEY"
+
+# Через OpenAI API (с прямым ключом)
+[embedders.openai_direct]
+description = "text-embedding-3-small с прямым ключом"
+base_url = "https://api.openai.com/v1"
+model = "text-embedding-3-small"
+api_key = "sk-..."

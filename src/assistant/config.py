@@ -44,6 +44,10 @@ class Settings(BaseSettings):
     system_prompt: str | None = None
 
     skills_dir: Path = Path("skills")
+    memory_enabled: bool = True
+    memory_max_items: int = 1000
+    memory_collection_name: str = "agent_memory"
+    memory_embedders_file: Path = Path("embeddings.toml")
     memory_recall_limit: int = 5
     context_compact_after_tokens: int | None = None
     context_max_tokens: int | None = None
