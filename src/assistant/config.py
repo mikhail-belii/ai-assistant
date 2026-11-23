@@ -49,6 +49,7 @@ class Settings(BaseSettings):
     memory_collection_name: str = "agent_memory"
     memory_embedders_file: Path = Path("embeddings.toml")
     memory_recall_limit: int = 5
+    memory_recall_threshold: float = 0.65
     context_compact_after_tokens: int | None = None
     context_max_tokens: int | None = None
     context_keep_recent_steps: int = 2

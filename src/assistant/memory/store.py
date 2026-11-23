@@ -147,9 +147,11 @@ class ChromaMemoryStore:
         embedder: Embedder,
         max_items: int = 1000,
         collection_name: str = "agent_memory",
+        recall_threshold: float = 0.65,
     ) -> None:
         self._embedder = embedder
         self._max_items = max_items
+        self._recall_threshold = recall_threshold
         self._metadata_store = SqliteMetadataStore(data_dir / "memory_metadata.db")
 
         data_dir.mkdir(parents=True, exist_ok=True)
@@ -274,10 +276,14 @@ class ChromaMemoryStore:
 
         scored.sort(key=lambda entry: (-entry[0], entry[1]))
         result: list[MemoryItem] = []
-        for score, _, item in scored[:limit]:
+        for score, _, item in scored:
+            if score < self._recall_threshold:
+                break
             item_with_score = item.model_copy()
             item_with_score.score = score
             result.append(item_with_score)
+            if len(result) >= limit:
+                break
         return result
 
     async def recall(self, query: str, limit: int = 5) -> list[MemoryItem]:
@@ -363,10 +369,15 @@ class ChromaMemoryStore:
         for item in matched:
             if item.id in seen:
                 continue
+            if item.score < self._recall_threshold:
+                break
             seen.add(item.id)
             unique.append(item)
 
-        logger.info("ChromaDB recall result: %d items for query '%s'", len(unique), query[:80])
+        logger.info(
+            "ChromaDB recall result: %d items (threshold=%.2f) for query '%s'",
+            len(unique), self._recall_threshold, query[:80],
+        )
         return unique[:limit]
 
     async def remember(self, item: MemoryItem) -> None:

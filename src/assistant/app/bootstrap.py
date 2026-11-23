@@ -144,6 +144,7 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
                 embedder=embedder,
                 max_items=settings.memory_max_items,
                 collection_name=settings.memory_collection_name,
+                recall_threshold=settings.memory_recall_threshold,
             )
             plugins.memory_store = memory_store
 
