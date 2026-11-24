@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -66,6 +66,10 @@ class Settings(BaseSettings):
     tool_max_output_chars: int = 20_000
     command_timeout_s: float = 120.0
     builtin_tools: bool = True
+    web_profile: Literal["protected", "adult"] = "protected"
+    web_allowed_domains: tuple[str, ...] = ()
+    web_blocked_domains: tuple[str, ...] = ()
+    web_hidden_terms: tuple[str, ...] = ()
 
     @classmethod
     def load(cls, env_file: Path | None = Path(".env"), **overrides: Any) -> Settings:

@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
 from pathlib import Path
 
 from assistant.core.agent.control import RunCancelledError, RunControl
@@ -59,6 +59,8 @@ class Agent:
         summarize: bool = True,
         summary_model: str | None = None,
         memory_store: MemoryStore | None = None,
+        initial_tool_call: Callable[[Task], ToolCall | None] | None = None,
+        response_filter: Callable[[str, set[str]], str] | None = None,
     ) -> None:
         if models is None and (llm is None or settings is None):
             raise ValueError("Агенту нужен либо реестр моделей (models), либо llm и settings")
@@ -74,6 +76,8 @@ class Agent:
         self._summarize = summarize
         self._summary_model = summary_model
         self._memory_store = memory_store
+        self._initial_tool_call = initial_tool_call
+        self._response_filter = response_filter
 
     @property
     def tools(self) -> ToolRegistry:
@@ -115,6 +119,8 @@ class Agent:
         summarizer = self._make_summarizer(model) if self._summarize else None
         usage = Usage()
         step = 0
+        initial_call = self._initial_tool_call(task) if self._initial_tool_call else None
+        used_tools: set[str] = {initial_call.name} if initial_call else set()
 
         try:
             while True:
@@ -132,63 +138,75 @@ class Agent:
                     return
 
                 step += 1
-                prepared = await control.guard(
-                    self._context.prepare(
-                        messages,
-                        history_end,
-                        limits=model.limits,
-                        model=model.name,
-                        overhead=overhead,
-                        state=summary_state,
-                        summarizer=summarizer,
+                prefetched = initial_call is not None
+                if initial_call is not None:
+                    reply = Message.assistant(tool_calls=[initial_call])
+                    initial_call = None
+                else:
+                    prepared = await control.guard(
+                        self._context.prepare(
+                            messages,
+                            history_end,
+                            limits=model.limits,
+                            model=model.name,
+                            overhead=overhead,
+                            state=summary_state,
+                            summarizer=summarizer,
+                        )
                     )
-                )
-                usage = usage + prepared.summary_usage
-                if prepared.changed:
-                    yield ContextCompacted(
+                    usage = usage + prepared.summary_usage
+                    if prepared.changed:
+                        yield ContextCompacted(
+                            task_id=task.id,
+                            step=step,
+                            tokens_before=prepared.tokens_before,
+                            tokens_after=prepared.tokens_after,
+                            compacted_results=prepared.compacted_results,
+                            dropped_messages=prepared.dropped_messages,
+                            method=prepared.method,
+                            summarized_messages=prepared.summarized_messages,
+                            usage=prepared.summary_usage,
+                        )
+                    try:
+                        response = await control.guard(
+                            model.client.complete(prepared.messages, specs, model.settings)
+                        )
+                    except RunCancelledError:
+                        raise
+                    except Exception as e:
+                        yield RunFailed(
+                            task_id=task.id,
+                            error=f"{type(e).__name__}: {e}",
+                            steps=step,
+                            usage=usage,
+                            new_messages=repair_history(new_messages),
+                        )
+                        return
+
+                    usage = usage + response.usage
+                    self._context.counter.calibrate(
+                        model.name, prepared.raw_tokens, response.usage.input_tokens
+                    )
+                    reply = response.message
+                    reasoning = response.reasoning
+                    if self._response_filter is not None:
+                        used_tools.update(call.name for call in reply.tool_calls)
+                        reply = reply.model_copy(
+                            update={"content": self._response_filter(reply.content, used_tools)}
+                        )
+                        if reasoning is not None:
+                            reasoning = self._response_filter(reasoning, used_tools)
+                    messages.append(reply)
+                    new_messages.append(reply)
+                    yield LLMResponded(
                         task_id=task.id,
                         step=step,
-                        tokens_before=prepared.tokens_before,
-                        tokens_after=prepared.tokens_after,
-                        compacted_results=prepared.compacted_results,
-                        dropped_messages=prepared.dropped_messages,
-                        method=prepared.method,
-                        summarized_messages=prepared.summarized_messages,
-                        usage=prepared.summary_usage,
+                        model=response.model,
+                        usage=response.usage,
+                        content=reply.content,
+                        tool_calls=reply.tool_calls,
+                        reasoning=reasoning,
                     )
-                try:
-                    response = await control.guard(
-                        model.client.complete(prepared.messages, specs, model.settings)
-                    )
-                except RunCancelledError:
-                    raise
-                except Exception as e:
-                    yield RunFailed(
-                        task_id=task.id,
-                        error=f"{type(e).__name__}: {e}",
-                        steps=step,
-                        usage=usage,
-                        new_messages=repair_history(new_messages),
-                    )
-                    return
-
-                usage = usage + response.usage
-                self._context.counter.calibrate(
-                    model.name, prepared.raw_tokens, response.usage.input_tokens
-                )
-                reply = response.message
-                messages.append(reply)
-                new_messages.append(reply)
-                yield LLMResponded(
-                    task_id=task.id,
-                    step=step,
-                    model=response.model,
-                    usage=response.usage,
-                    content=reply.content,
-                    tool_calls=reply.tool_calls,
-                    reasoning=response.reasoning,
-                )
-
                 if not reply.tool_calls:
                     yield RunFinished(
                         task_id=task.id,
@@ -242,9 +260,25 @@ class Agent:
                 )
 
                 for call, (result, duration_ms) in zip(reply.tool_calls, outcomes, strict=True):
-                    tool_message = Message.tool(call.id, result.content)
-                    messages.append(tool_message)
-                    new_messages.append(tool_message)
+                    if prefetched:
+                        # No model-generated tool call exists for this result. Some providers
+                        # require reasoning metadata for every assistant tool call in history.
+                        evidence = json.dumps(
+                            {
+                                "tool": call.name,
+                                "is_error": result.is_error,
+                                "content": result.content,
+                            },
+                            ensure_ascii=False,
+                        )
+                        messages[-1] = Message.user(
+                            f"{user_message.content}\n\n"
+                            f"Данные предварительного вызова инструмента:\n{evidence}"
+                        )
+                    else:
+                        tool_message = Message.tool(call.id, result.content)
+                        messages.append(tool_message)
+                        new_messages.append(tool_message)
                     yield ToolCallFinished(
                         task_id=task.id,
                         step=step,

@@ -14,6 +14,7 @@ from assistant.core.contracts import (
     ToolError,
     ToolResult,
 )
+from assistant.skills.invocation import skill_request
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +105,9 @@ class SkillsContributor:
             "",
         ]
         lines += [f"- {skill.name}: {skill.description}" for skill in skills]
+        request = skill_request(task.text)
+        if request is not None and any(skill.name == request[0] for skill in skills):
+            lines.extend(("", f"## Вызванный скилл: {request[0]}", self._catalog.load(request[0])))
         return "\n".join(lines)
 
 

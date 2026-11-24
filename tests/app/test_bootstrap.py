@@ -43,6 +43,8 @@ async def test_build_runtime_runs_task_and_writes_trace(tmp_path: Path) -> None:
         "list_files",
         "read_file",
         "run_command",
+        "web_search",
+        "web_read",
         "remember",
         "forget",
         "clear_all",
