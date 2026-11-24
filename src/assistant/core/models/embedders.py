@@ -24,6 +24,8 @@ class EmbedderProfile(BaseModel):
     model: str
     api_key: str | None = None
     api_key_env: str | None = None
+    query_prefix: str = ""
+    document_prefix: str = ""
     description: str = ""
 
     @field_validator("name")

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import sqlite3
-import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -9,8 +7,8 @@ import chromadb
 import pytest
 
 from assistant.core.contracts import Budget, MemoryItem, Task, ToolContext
-from assistant.memory.embedder import Embedder
-from assistant.memory.store import ChromaMemoryStore, SqliteMetadataStore
+from assistant.memory.embedder import Embedder, OpenAICompatibleEmbedder
+from assistant.memory.store import ChromaMemoryStore
 from assistant.testing.fakes import InMemoryMemoryStore
 from assistant.tools_builtin.memory import ClearAllArgs, ClearAllTool, RememberTool
 
@@ -22,10 +20,21 @@ class HashEmbedder(Embedder):
         return [_hash_vector(text) for text in texts]
 
 
-def _hash_vector(text: str) -> list[float]:
-    vec = [0.0] * 16
+class AltHashEmbedder(Embedder):
+    """Другая модель с другой размерностью — для проверки переиндексации."""
+
+    @property
+    def signature(self) -> str:
+        return "alt-hash-32"
+
+    async def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        return [_hash_vector(text, size=32) for text in texts]
+
+
+def _hash_vector(text: str, size: int = 16) -> list[float]:
+    vec = [0.0] * size
     for index, char in enumerate(text.lower()):
-        vec[ord(char) % 16] += 1.0 + index * 0.001
+        vec[ord(char) % size] += 1.0 + index * 0.001
     norm = sum(value * value for value in vec) ** 0.5 or 1.0
     return [value / norm for value in vec]
 
@@ -92,74 +101,6 @@ class TestInMemoryMemoryStore:
         results = await store.recall("асинхронный код")
         assert len(results) == 1
         assert results[0].score > 0
-
-
-class TestSqliteMetadataStore:
-    @pytest.mark.asyncio
-    async def test_save_and_get_by_ids(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            store = SqliteMetadataStore(Path(tmp) / "metadata.db")
-            item = MemoryItem(
-                text="Тестовая запись",
-                tags=["test"],
-                category="notes",
-                session_id="session_1",
-            )
-            await store.save(item)
-
-            results = await store.get_by_ids([item.id])
-            assert len(results) == 1
-            assert results[0].text == "Тестовая запись"
-            assert results[0].category == "notes"
-
-    @pytest.mark.asyncio
-    async def test_delete(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            store = SqliteMetadataStore(Path(tmp) / "metadata.db")
-            item = MemoryItem(text="Удаляемая запись")
-            await store.save(item)
-
-            await store.delete([item.id])
-            results = await store.get_by_ids([item.id])
-            assert results == []
-
-    @pytest.mark.asyncio
-    async def test_oldest_ids(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            store = SqliteMetadataStore(Path(tmp) / "metadata.db")
-            items: list[MemoryItem] = []
-            for i in range(5):
-                item = MemoryItem(text=f"Запись {i}")
-                await store.save(item)
-                items.append(item)
-
-            oldest = await store.oldest_ids(2)
-            assert len(oldest) == 2
-            assert oldest[0] == items[0].id
-
-    @pytest.mark.asyncio
-    async def test_empty_operations(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            store = SqliteMetadataStore(Path(tmp) / "metadata.db")
-
-            results = await store.get_by_ids([])
-            assert results == []
-
-            await store.delete([])  # не должно упасть
-
-    @pytest.mark.asyncio
-    async def test_duplicate_save(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            store = SqliteMetadataStore(Path(tmp) / "metadata.db")
-            item = MemoryItem(text="Первоначальный текст")
-            await store.save(item)
-
-            item.text = "Обновлённый текст"
-            await store.save(item)
-
-            results = await store.get_by_ids([item.id])
-            assert len(results) == 1
-            assert results[0].text == "Обновлённый текст"
 
 
 class TestClearAllTool:
@@ -234,12 +175,12 @@ class TestChromaMemoryStore:
         assert [item.text for item in items] == ["Пользователь любит кофе без сахара."]
 
     @pytest.mark.asyncio
-    async def test_recall_restores_item_missing_in_sqlite(self, tmp_path: Path) -> None:
-        """Старые записи могли попасть только в ChromaDB — они должны читаться."""
+    async def test_recall_reads_text_and_metadata_from_chroma(self, tmp_path: Path) -> None:
+        """Текст и метаданные берутся напрямую из ChromaDB, без SQLite."""
         client = chromadb.PersistentClient(path=str(tmp_path / "chroma_memory"))
         collection = client.create_collection("agent_memory", metadata={"hnsw:space": "cosine"})
         collection.upsert(
-            ids=["Предпочтения: Python"],
+            ids=["memory-1"],
             embeddings=[_hash_vector("Предпочтения: Python, React")],
             documents=["Предпочтения: Python, React"],
             metadatas=[
@@ -255,13 +196,12 @@ class TestChromaMemoryStore:
         items = await store.recall("Предпочтения: Python, React")
 
         assert len(items) == 1
-        assert items[0].id == "Предпочтения: Python"
+        assert items[0].id == "memory-1"
+        assert items[0].text == "Предпочтения: Python, React"
         assert items[0].category == "preference"
         assert items[0].tags == ["python"]
-
-        with sqlite3.connect(tmp_path / "memory_metadata.db") as conn:
-            rows = conn.execute("SELECT id FROM memory_items").fetchall()
-        assert rows == [("Предпочтения: Python",)]
+        assert items[0].created_at.isoformat() == "2026-01-01T00:00:00+00:00"
+        assert not (tmp_path / "memory_metadata.db").exists()
 
     @pytest.mark.asyncio
     async def test_recall_without_metadata_does_not_fail(self, tmp_path: Path) -> None:
@@ -303,3 +243,65 @@ class TestChromaMemoryStore:
         await store.remember(MemoryItem(text="Одна и та же запись"))
 
         assert await store.clear_all() == 1
+
+    @pytest.mark.asyncio
+    async def test_score_is_cosine_similarity(self, tmp_path: Path) -> None:
+        store = ChromaMemoryStore(data_dir=tmp_path, embedder=HashEmbedder())
+        await store.remember(MemoryItem(text="Пользователь любит кофе без сахара."))
+
+        items = await store.recall("Пользователь любит кофе без сахара.")
+
+        assert len(items) == 1
+        assert items[0].score == pytest.approx(1.0, abs=1e-4)
+
+    @pytest.mark.asyncio
+    async def test_reindex_on_embedder_change(self, tmp_path: Path) -> None:
+        store = ChromaMemoryStore(data_dir=tmp_path, embedder=HashEmbedder())
+        await store.remember(MemoryItem(text="Первая запись"))
+        await store.remember(MemoryItem(text="Вторая запись"))
+
+        restarted = ChromaMemoryStore(data_dir=tmp_path, embedder=AltHashEmbedder())
+        items = await restarted.recall("Первая запись", limit=10)
+
+        assert {item.text for item in items} == {"Первая запись", "Вторая запись"}
+
+        client = chromadb.PersistentClient(path=str(tmp_path / "chroma_memory"))
+        assert [collection.name for collection in client.list_collections()] == ["agent_memory"]
+        collection = client.get_collection("agent_memory")
+        assert collection.metadata is not None
+        assert collection.metadata["embedding_signature"] == "alt-hash-32"
+        assert collection.count() == 2
+
+        embeddings = collection.get(include=["embeddings"])["embeddings"]
+        assert embeddings is not None
+        assert all(len(vector) == 32 for vector in embeddings)
+
+
+class TestEmbedderPrefixes:
+    @pytest.mark.asyncio
+    async def test_query_and_document_prefixes(self) -> None:
+        class RecordingEmbedder(OpenAICompatibleEmbedder):
+            def __init__(self) -> None:
+                super().__init__(
+                    model="test-model",
+                    base_url="http://localhost:1",
+                    query_prefix="query: ",
+                    document_prefix="passage: ",
+                )
+                self.inputs: list[str] = []
+
+            async def embed(self, texts: Sequence[str]) -> list[list[float]]:
+                self.inputs.extend(texts)
+                return [[1.0] for _ in texts]
+
+        embedder = RecordingEmbedder()
+
+        assert await embedder.embed_query("спортпит") == [1.0]
+        assert await embedder.embed_documents(["факт 1", "факт 2"]) == [[1.0], [1.0]]
+        assert embedder.inputs == [
+            "query: спортпит",
+            "passage: факт 1",
+            "passage: факт 2",
+        ]
+        assert "test-model" in embedder.signature
+        assert "query: " in embedder.signature

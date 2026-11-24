@@ -27,6 +27,9 @@ class SkillCatalog(Protocol):
 class MemoryItem(BaseModel):
     id: str = Field(default_factory=lambda: uuid4().hex[:12])
     text: str
+    # Как применять факт. Хранится в метаданных и не участвует в embedding,
+    # чтобы служебные указания не размывали вектор факта.
+    instruction: str | None = None
     tags: list[str] = Field(default_factory=list[str])
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     session_id: str | None = None

@@ -50,8 +50,12 @@ class Settings(BaseSettings):
     memory_max_items: int = 1000
     memory_collection_name: str = "agent_memory"
     memory_embedders_file: Path = Path("embeddings.toml")
-    memory_recall_limit: int = 5
-    memory_recall_threshold: float = 0.65
+    memory_recall_limit: int = 10
+    memory_recall_threshold: float = 0.4
+    # Дополнительный «запас» по score в процентных пунктах (10 = 0.10).
+    # Если записей выше threshold меньше пяти, берём ещё те, что не отстают
+    # от лучшего результата больше чем на это значение.
+    memory_near_max_score_window: float = 10.0
     context_compact_after_tokens: int | None = None
     context_max_tokens: int | None = None
     context_keep_recent_steps: int = 2
