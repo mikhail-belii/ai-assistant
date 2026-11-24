@@ -3,12 +3,11 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import sqlite3
-from collections.abc import Generator, Sequence
-from contextlib import contextmanager
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
+from uuid import uuid4
 
 import chromadb
 
@@ -17,128 +16,58 @@ from assistant.memory.embedder import Embedder
 
 logger = logging.getLogger(__name__)
 
-_METADATA_SCHEMA = """
-CREATE TABLE IF NOT EXISTS memory_items (
-    id TEXT PRIMARY KEY,
-    text TEXT NOT NULL,
-    tags TEXT NOT NULL DEFAULT '[]',
-    created_at TEXT NOT NULL,
-    session_id TEXT,
-    task_text TEXT,
-    category TEXT NOT NULL DEFAULT 'general'
-);
-CREATE INDEX IF NOT EXISTS idx_memory_category ON memory_items(category);
-CREATE INDEX IF NOT EXISTS idx_memory_tags ON memory_items(tags);
-CREATE INDEX IF NOT EXISTS idx_memory_created ON memory_items(created_at);
-"""
+MIN_ITEMS_BEFORE_RELAX = 5
 
 
-class SqliteMetadataStore:
-    """Хранит метаданные MemoryItem в SQLite."""
+def select_recall_items(
+    items: Sequence[MemoryItem],
+    *,
+    limit: int,
+    threshold: float,
+    near_max_score_window: float,
+) -> list[MemoryItem]:
+    """Отбирает записи для контекста по score.
 
-    def __init__(self, path: Path) -> None:
-        self._path = path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with self._connection() as conn:
-            conn.executescript(_METADATA_SCHEMA)
+    Сначала берём всё, что не ниже ``threshold``. Если таких меньше пяти,
+    добавляем записи, которые отстают от лучшего результата не больше чем на
+    ``near_max_score_window`` процентных пунктов. Если ни одна запись не
+    прошла порог, смягчение не применяется — возвращается пустой список.
+    """
+    sorted_items = sorted(items, key=lambda item: -item.score)
+    deduped: list[MemoryItem] = []
+    seen: set[str] = set()
+    for item in sorted_items:
+        if item.id in seen:
+            continue
+        seen.add(item.id)
+        deduped.append(item)
 
-    async def save(self, item: MemoryItem) -> None:
-        await asyncio.to_thread(self._save, item)
+    selected = [item for item in deduped if item.score >= threshold]
 
-    async def get_by_ids(self, ids: Sequence[str]) -> list[MemoryItem]:
-        return await asyncio.to_thread(self._get_by_ids, ids)
+    if len(selected) < MIN_ITEMS_BEFORE_RELAX and selected:
+        max_score = selected[0].score
+        relaxed_cutoff = max_score - near_max_score_window / 100.0
+        selected_ids = {item.id for item in selected}
+        for item in deduped:
+            if item.id in selected_ids:
+                continue
+            if item.score > relaxed_cutoff:
+                selected.append(item)
 
-    async def delete(self, ids: Sequence[str]) -> None:
-        await asyncio.to_thread(self._delete, ids)
-
-    async def oldest_ids(self, count: int) -> list[str]:
-        return await asyncio.to_thread(self._oldest_ids, count)
-
-    async def all_ids(self) -> list[str]:
-        """Получить все ID записей."""
-        return await asyncio.to_thread(self._all_ids)
-
-    def _all_ids(self) -> list[str]:
-        with self._connection() as conn:
-            rows = conn.execute("SELECT id FROM memory_items").fetchall()
-        return [row["id"] for row in rows]
-
-    @contextmanager
-    def _connection(self) -> Generator[sqlite3.Connection]:
-        conn = sqlite3.connect(self._path)
-        conn.row_factory = sqlite3.Row
-        try:
-            with conn:
-                yield conn
-        finally:
-            conn.close()
-
-    def _save(self, item: MemoryItem) -> None:
-        with self._connection() as conn:
-            conn.execute(
-                """INSERT OR REPLACE INTO memory_items
-                   (id, text, tags, created_at, session_id, task_text, category)
-                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    item.id,
-                    item.text,
-                    json.dumps(item.tags, ensure_ascii=False),
-                    item.created_at.isoformat(),
-                    item.session_id,
-                    item.task_text,
-                    item.category,
-                ),
-            )
-
-    def _get_by_ids(self, ids: Sequence[str]) -> list[MemoryItem]:
-        if not ids:
-            return []
-        placeholders = ",".join("?" for _ in ids)
-        with self._connection() as conn:
-            rows = conn.execute(
-                f"SELECT * FROM memory_items WHERE id IN ({placeholders})", ids
-            ).fetchall()
-        return [_row_to_item(row) for row in rows]
-
-    def _delete(self, ids: Sequence[str]) -> None:
-        if not ids:
-            return
-        placeholders = ",".join("?" for _ in ids)
-        with self._connection() as conn:
-            conn.execute(f"DELETE FROM memory_items WHERE id IN ({placeholders})", ids)
-
-    def _oldest_ids(self, count: int) -> list[str]:
-        with self._connection() as conn:
-            rows = conn.execute(
-                "SELECT id FROM memory_items ORDER BY created_at ASC LIMIT ?", (count,)
-            ).fetchall()
-        return [row["id"] for row in rows]
-
-
-def _row_to_item(row: sqlite3.Row) -> MemoryItem:
-    return MemoryItem(
-        id=row["id"],
-        text=row["text"],
-        tags=json.loads(row["tags"]),
-        created_at=row["created_at"],
-        session_id=row["session_id"],
-        task_text=row["task_text"],
-        category=row["category"],
-    )
-
-
-# ---------------------------------------------------------------------------
-# ChromaMemoryStore
-# ---------------------------------------------------------------------------
+    return selected[:limit]
 
 
 class ChromaMemoryStore:
     """Векторная память.
 
-    ChromaDB — источник истины: в ней лежат векторы, тексты и метаданные.
-    SQLite — вторичный кэш метаданных (исторически). Если SQLite пуст,
-    потерян или рассинхронизирован с ChromaDB, записи восстанавливаются
-    из ChromaDB, поэтому память переживает перезапуск агента.
+    ChromaDB — единственный источник истины: в ней лежат векторы, тексты
+    и метаданные. При поиске записи собираются напрямую из ответа ChromaDB,
+    без дополнительных запросов в SQLite, поэтому память переживает
+    перезапуск агента.
+
+    В метаданных коллекции хранится сигнатура embedding-модели. Если модель
+    или её префиксы изменились, при первом обращении память автоматически
+    переиндексируется в новую коллекцию.
     """
 
     def __init__(
@@ -147,12 +76,15 @@ class ChromaMemoryStore:
         embedder: Embedder,
         max_items: int = 1000,
         collection_name: str = "agent_memory",
-        recall_threshold: float = 0.65,
+        recall_threshold: float = 0.4,
+        near_max_score_window: float = 10.0,
     ) -> None:
         self._embedder = embedder
         self._max_items = max_items
         self._recall_threshold = recall_threshold
-        self._metadata_store = SqliteMetadataStore(data_dir / "memory_metadata.db")
+        self._near_max_score_window = near_max_score_window
+        self._collection_name = collection_name
+        self._embedding_signature = embedder.signature
 
         data_dir.mkdir(parents=True, exist_ok=True)
         chroma_path = str(data_dir / "chroma_memory")
@@ -168,10 +100,97 @@ class ChromaMemoryStore:
             )
         except Exception:
             logger.info("Создаю новую коллекцию '%s'", collection_name)
-            self._collection = self._chroma_client.create_collection(
-                name=collection_name,
-                metadata={"hnsw:space": "cosine"},
+            self._collection = self._create_collection(collection_name)
+
+        stored_signature = (self._collection.metadata or {}).get("embedding_signature")
+        self._needs_reindex = stored_signature != self._embedding_signature
+        self._reindex_lock = asyncio.Lock()
+        if self._needs_reindex:
+            logger.warning(
+                "ChromaMemoryStore: коллекция '%s' построена сигнатурой %r, текущая %r — "
+                "при первом обращении будет переиндексация",
+                collection_name,
+                stored_signature,
+                self._embedding_signature,
             )
+
+    def _create_collection(self, name: str) -> chromadb.Collection:
+        return self._chroma_client.create_collection(
+            name=name,
+            metadata={
+                "hnsw:space": "cosine",
+                "embedding_signature": self._embedding_signature,
+            },
+        )
+
+    async def _ensure_index(self) -> None:
+        """Переиндексирует память, если сменилась embedding-модель."""
+        if not self._needs_reindex:
+            return
+        async with self._reindex_lock:
+            if not self._needs_reindex:
+                return
+            await self._reindex()
+            self._needs_reindex = False
+
+    async def _reindex(self) -> None:
+        """Перестраивает коллекцию векторами текущей модели.
+
+        Старая коллекция удаляется только после успешного построения новой,
+        поэтому при ошибке embedding данные не теряются.
+        """
+        data = self._collection.get(include=["documents", "metadatas"])
+        ids = list(data.get("ids") or [])
+        documents = cast(Sequence[str | None] | None, data.get("documents"))
+        metadatas = cast(Sequence[dict[str, object] | None] | None, data.get("metadatas"))
+
+        logger.warning(
+            "ChromaMemoryStore: переиндексация %d записей под %s",
+            len(ids),
+            self._embedding_signature,
+        )
+
+        if not ids:
+            self._chroma_client.delete_collection(self._collection_name)
+            self._collection = self._create_collection(self._collection_name)
+            return
+
+        temp_name = f"{self._collection_name}_reindex_{uuid4().hex[:8]}"
+        temp_collection = self._create_collection(temp_name)
+        try:
+            batch_size = 64
+            for start in range(0, len(ids), batch_size):
+                batch_ids = ids[start : start + batch_size]
+                batch_documents = [
+                    (documents[index] if documents and index < len(documents) else "") or ""
+                    for index in range(start, start + len(batch_ids))
+                ]
+                batch_metadatas = [
+                    metadatas[index] if metadatas and index < len(metadatas) else None
+                    for index in range(start, start + len(batch_ids))
+                ]
+                vectors = await self._embedder.embed_documents(batch_documents)
+                if len(vectors) != len(batch_documents) or any(not vector for vector in vectors):
+                    raise RuntimeError(
+                        "embedding API вернул неполные векторы при переиндексации памяти"
+                    )
+                temp_collection.upsert(
+                    ids=batch_ids,
+                    embeddings=cast(Any, vectors),
+                    documents=batch_documents,
+                    metadatas=cast(Any, batch_metadatas),
+                )
+
+            self._chroma_client.delete_collection(self._collection_name)
+            temp_collection.modify(name=self._collection_name)
+            self._collection = self._chroma_client.get_collection(self._collection_name)
+            logger.warning("ChromaMemoryStore: переиндексация завершена")
+        except Exception:
+            try:
+                self._chroma_client.delete_collection(temp_name)
+            except Exception:
+                logger.exception("Не удалось удалить временную коллекцию '%s'", temp_name)
+            raise
 
     @staticmethod
     def _normalize_text(text: str) -> str:
@@ -193,6 +212,9 @@ class ChromaMemoryStore:
                 created_at = datetime.fromisoformat(raw_created)
             except ValueError:
                 logger.warning("Некорректный created_at в ChromaDB: %r", raw_created)
+            else:
+                if created_at.tzinfo is None:
+                    created_at = created_at.replace(tzinfo=UTC)
 
         tags: list[str] = []
         raw_tags = metadata.get("tags")
@@ -210,10 +232,12 @@ class ChromaMemoryStore:
         raw_category = metadata.get("category")
         raw_session = metadata.get("session_id")
         raw_task = metadata.get("task_text")
+        raw_instruction = metadata.get("instruction")
 
         return MemoryItem(
             id=item_id,
             text=document or "",
+            instruction=str(raw_instruction) if raw_instruction else None,
             tags=tags,
             created_at=created_at,
             session_id=str(raw_session) if raw_session else None,
@@ -221,38 +245,28 @@ class ChromaMemoryStore:
             category=str(raw_category) if raw_category else "general",
         )
 
-    async def _all_items(self) -> list[MemoryItem]:
-        """Все записи из ChromaDB; недостающие метаданные чинятся в SQLite."""
-        data = self._collection.get(include=["documents", "metadatas"])
-        ids = data.get("ids") or []
-        if not ids:
-            return []
-
-        documents = data.get("documents") or []
-        metadatas = cast(list[dict[str, object] | None], data.get("metadatas") or [])
-
-        stored = await self._metadata_store.get_by_ids(ids)
-        by_id = {item.id: item for item in stored}
-
+    def _items_from_chroma(
+        self,
+        ids: Sequence[str],
+        documents: Sequence[str | None] | None,
+        metadatas: Sequence[dict[str, object] | None] | None,
+    ) -> list[MemoryItem]:
+        """Собирает MemoryItem напрямую из ответа ChromaDB."""
         items: list[MemoryItem] = []
-        missing: list[MemoryItem] = []
         for index, item_id in enumerate(ids):
-            document = documents[index] if index < len(documents) else ""
-            metadata = metadatas[index] if index < len(metadatas) else None
-            item = by_id.get(item_id)
-            if item is None:
-                item = self._item_from_chroma(item_id, document, metadata)
-                missing.append(item)
-            items.append(item)
-
-        for item in missing:
-            logger.warning(
-                "ChromaDB содержит запись '%s', которой нет в SQLite — восстанавливаю метаданные",
-                item.id,
-            )
-            await self._metadata_store.save(item)
-
+            document = documents[index] if documents and index < len(documents) else ""
+            metadata = metadatas[index] if metadatas and index < len(metadatas) else None
+            items.append(self._item_from_chroma(item_id, document or "", metadata))
         return items
+
+    async def _all_items(self) -> list[MemoryItem]:
+        """Все записи из ChromaDB в одном запросе."""
+        data = self._collection.get(include=["documents", "metadatas"])
+        return self._items_from_chroma(
+            data.get("ids") or [],
+            cast(Sequence[str | None] | None, data.get("documents")),
+            cast(Sequence[dict[str, object] | None] | None, data.get("metadatas")),
+        )
 
     async def _word_recall(self, query: str, limit: int) -> list[MemoryItem]:
         """Fallback без embeddings: поиск по словам в ChromaDB."""
@@ -275,25 +289,30 @@ class ChromaMemoryStore:
                 scored.append((score, index, item))
 
         scored.sort(key=lambda entry: (-entry[0], entry[1]))
-        result: list[MemoryItem] = []
-        for score, _, item in scored:
-            if score < self._recall_threshold:
-                break
-            item_with_score = item.model_copy()
-            item_with_score.score = score
-            result.append(item_with_score)
-            if len(result) >= limit:
-                break
-        return result
+        candidates = [
+            item.model_copy(update={"score": score}) for score, _, item in scored
+        ]
+        return select_recall_items(
+            candidates,
+            limit=limit,
+            threshold=self._recall_threshold,
+            near_max_score_window=self._near_max_score_window,
+        )
 
-    async def recall(self, query: str, limit: int = 5) -> list[MemoryItem]:
+    async def recall(self, query: str, limit: int = 10) -> list[MemoryItem]:
         try:
-            embedding = await self._embedder.embed([query])
+            await self._ensure_index()
+        except Exception:
+            logger.exception(
+                "Не удалось переиндексировать память под текущую модель, использую word-recall"
+            )
+            return await self._word_recall(query, limit)
+        try:
+            vec = await self._embedder.embed_query(query)
         except Exception:
             logger.exception("Не удалось получить embedding для query, использую word-recall")
             return await self._word_recall(query, limit)
 
-        vec = embedding[0] if embedding else []
         if not vec:
             logger.warning("Embedding пустой для query: '%s', использую word-recall", query[:50])
             return await self._word_recall(query, limit)
@@ -324,9 +343,9 @@ class ChromaMemoryStore:
 
         ids_list = raw_ids[0]
         distances_list = raw_distances[0]
-        documents_list = raw_documents[0] if raw_documents else []
+        documents_list = raw_documents[0] if raw_documents else None
         metadatas_list = (
-            cast(list[dict[str, object] | None], raw_metadatas[0]) if raw_metadatas else []
+            cast(list[dict[str, object] | None], raw_metadatas[0]) if raw_metadatas else None
         )
 
         logger.info(
@@ -334,86 +353,84 @@ class ChromaMemoryStore:
             query[:80],
             len(ids_list),
             ids_list[:5],
-            documents_list[:5],
+            (documents_list or [])[:5],
         )
 
-        # cosine distance: 0 = одинаковые, 2 = противоположные
+        items = self._items_from_chroma(ids_list, documents_list, metadatas_list)
+
+        # ChromaDB cosine distance: 0 = одинаковые, 1 = ортогональные, 2 = противоположные.
+        # score — это cosine similarity, а не произвольная шкала.
         dist_map: dict[str, float] = {}
         for item_id, dist in zip(ids_list, distances_list, strict=True):
             dist_map[item_id] = float(dist)
 
-        stored = await self._metadata_store.get_by_ids(ids_list)
-        by_id = {item.id: item for item in stored}
-
         matched: list[MemoryItem] = []
-        for index, chroma_id in enumerate(ids_list):
-            item = by_id.get(chroma_id)
-            if item is None:
-                document = documents_list[index] if index < len(documents_list) else ""
-                metadata = metadatas_list[index] if index < len(metadatas_list) else None
-                item = self._item_from_chroma(chroma_id, document, metadata)
-                logger.info(
-                    "Запись '%s' найдена в ChromaDB, но отсутствует в SQLite — восстанавливаю",
-                    chroma_id,
-                )
-                await self._metadata_store.save(item)
-
-            dist = dist_map.get(chroma_id)
-            score = max(0.0, 1.0 - dist / 2.0) if dist is not None else 0.5
+        for item in items:
+            dist = dist_map.get(item.id)
+            score = max(0.0, 1.0 - dist) if dist is not None else 0.0
             matched.append(item.model_copy(update={"score": score}))
 
         matched.sort(key=lambda item: -item.score)
 
-        unique: list[MemoryItem] = []
-        seen: set[str] = set()
-        for item in matched:
-            if item.id in seen:
-                continue
-            if item.score < self._recall_threshold:
-                break
-            seen.add(item.id)
-            unique.append(item)
-
-        logger.info(
-            "ChromaDB recall result: %d items (threshold=%.2f) for query '%s'",
-            len(unique), self._recall_threshold, query[:80],
+        selected = select_recall_items(
+            matched,
+            limit=limit,
+            threshold=self._recall_threshold,
+            near_max_score_window=self._near_max_score_window,
         )
-        return unique[:limit]
+
+        scores = [round(item.score, 4) for item in matched]
+        logger.info(
+            "ChromaDB recall: query='%s', scores=%s, kept=%d (threshold=%.2f, window=%.2f)",
+            query[:80],
+            scores,
+            len(selected),
+            self._recall_threshold,
+            self._near_max_score_window,
+        )
+        return selected
 
     async def remember(self, item: MemoryItem) -> None:
-        normalized = self._normalize_text(item.text)
+        await self._ensure_index()
+
+        # В embedding и документ попадает только сам факт. Инструкция по его
+        # применению — отдельное поле метаданных, а не часть вектора.
+        text = " ".join(item.text.split())
+        if not text:
+            raise ValueError("Нельзя сохранить пустой факт в память")
+        instruction = " ".join((item.instruction or "").split()) or None
+
+        normalized = self._normalize_text(text)
         existing = await self._all_items()
         if any(self._normalize_text(old.text) == normalized for old in existing):
             logger.debug("Duplicate memory item skipped: %s", item.id)
             return
 
         try:
-            embedding = await self._embedder.embed([item.text])
+            vectors = await self._embedder.embed_documents([text])
         except Exception as exc:
             logger.exception("Не удалось получить embedding для memory item")
             raise RuntimeError(
                 "Не удалось построить embedding для записи памяти; запись не сохранена"
             ) from exc
 
-        vec = embedding[0] if embedding else []
+        vec = vectors[0] if vectors else []
         if not vec:
             raise RuntimeError(
                 "Модель embeddings вернула пустой вектор; запись памяти не сохранена"
             )
 
-        # Save metadata
-        await self._metadata_store.save(item)
-
-        # Save embedding
+        # Save text, metadata and embedding together in ChromaDB
         try:
             logger.info("ChromaDB upsert: id=%s, vec_len=%d", item.id, len(vec))
             self._collection.upsert(
                 ids=[item.id],
                 embeddings=[vec],
-                documents=[item.text],
+                documents=[text],
                 metadatas=[
                     {
                         "category": item.category,
+                        "instruction": instruction or "",
                         "tags": json.dumps(item.tags, ensure_ascii=False),
                         "session_id": item.session_id or "",
                         "task_text": item.task_text or "",
@@ -425,7 +442,7 @@ class ChromaMemoryStore:
             if not check or not check["ids"]:
                 raise RuntimeError(f"ChromaDB не сохранил запись id={item.id}")
             logger.info(
-                "Memory saved: id=%s, category=%s, text=%s", item.id, item.category, item.text[:100]
+                "Memory saved: id=%s, category=%s, text=%s", item.id, item.category, text[:100]
             )
         except Exception as exc:
             logger.exception("ChromaDB upsert failed for id=%s, vec_len=%d", item.id, len(vec))
@@ -440,7 +457,6 @@ class ChromaMemoryStore:
         """Удалить записи по ID. Возвращает количество удалённых."""
         if not ids:
             return 0
-        await self._metadata_store.delete(ids)
         try:
             self._collection.delete(ids=list(ids))
         except Exception:
@@ -456,10 +472,8 @@ class ChromaMemoryStore:
         return await self.forget(ids)
 
     async def clear_all(self) -> int:
-        """Удаляет все записи из ChromaDB и SQLite."""
-        chroma_ids = self._collection.get(include=[])["ids"] or []
-        sqlite_ids = await self._metadata_store.all_ids()
-        ids = sorted(set(chroma_ids) | set(sqlite_ids))
+        """Удаляет все записи из ChromaDB."""
+        ids = self._collection.get(include=[])["ids"] or []
         if not ids:
             return 0
         await self.forget(ids)

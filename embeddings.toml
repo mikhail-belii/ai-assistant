@@ -1,10 +1,18 @@
-default = "ollama"
+default = "bge_m3"
 
-# Локальная модель через Ollama (без API ключа)
+# bge-m3 хорошо работает с русским и не требует префиксов запроса/документа.
+[embedders.bge_m3]
+description = "bge-m3 через Ollama (рекомендуется для русского)"
+base_url = "http://localhost:11434"
+model = "bge-m3"
+
+# Более легкая модель, но плохо работает с русским языком.
 [embedders.ollama]
 description = "nomic-embed-text через Ollama"
 base_url = "http://localhost:11434"
 model = "nomic-embed-text"
+query_prefix = "search_query: "
+document_prefix = "search_document: "
 
 # Через OpenAI API (с API ключом из переменной окружения)
 [embedders.openai]

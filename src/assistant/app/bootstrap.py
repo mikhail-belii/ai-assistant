@@ -129,6 +129,8 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
                 model=profile.model,
                 base_url=profile.base_url,
                 api_key=api_key or "ollama",
+                query_prefix=profile.query_prefix,
+                document_prefix=profile.document_prefix,
             )
         else:
             logger.warning(
@@ -145,6 +147,7 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
                 max_items=settings.memory_max_items,
                 collection_name=settings.memory_collection_name,
                 recall_threshold=settings.memory_recall_threshold,
+                near_max_score_window=settings.memory_near_max_score_window,
             )
             plugins.memory_store = memory_store
 
