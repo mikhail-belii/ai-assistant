@@ -109,6 +109,8 @@ class TelegramInterface:
             self._chats[task.id] = chat_id
             try:
                 handle = await runtime.submit(task)
+                with suppress(TelegramAPIError):
+                    await self.bot.send_message(chat_id, "Задача принята.")
                 result = await handle.result()
                 if isinstance(result, RunFailed):
                     await message.answer(f"Задача завершилась ошибкой. Трейс: {task.id}")

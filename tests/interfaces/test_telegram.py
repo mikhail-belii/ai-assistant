@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
@@ -23,9 +24,13 @@ async def test_telegram_denial_and_history_shared_with_cli(tmp_path: Path) -> No
     callback.message = Mock(chat=Mock(id=42))
     callback.answer = AsyncMock()
     console = Mock()
+    awaiting_approval = asyncio.Event()
+    release_approval = asyncio.Event()
 
     async def send(chat_id: int, text: str, **kwargs: object) -> Message:
         if keyboard := kwargs.get("reply_markup"):
+            awaiting_approval.set()
+            await release_approval.wait()
             assert isinstance(keyboard, InlineKeyboardMarkup)
             callback.data = keyboard.inline_keyboard[0][1].callback_data
             await telegram._confirm(callback)  # pyright: ignore[reportPrivateUsage]
@@ -40,7 +45,7 @@ async def test_telegram_denial_and_history_shared_with_cli(tmp_path: Path) -> No
         reply_text("Маяк"),
     ])
     runtime = await build_runtime(
-        Settings.load(None, workdir=tmp_path),
+        Settings.load(None, workdir=tmp_path, memory_enabled=False),
         Plugins(llm=llm, owner_approval=telegram, tool_providers=[StaticToolProvider([tool])]),
     )
     incoming = Mock(spec=Message)
@@ -51,9 +56,14 @@ async def test_telegram_denial_and_history_shared_with_cli(tmp_path: Path) -> No
         handler = telegram._message_handler(  # pyright: ignore[reportPrivateUsage]
             runtime, ChatState(session_id=CLI_SESSION_ID)
         )
-        await handler(incoming)
+        telegram_task = asyncio.create_task(handler(incoming))
+        await asyncio.wait_for(awaiting_approval.wait(), timeout=5)
+        bot.send_message.assert_any_await(42, "Задача принята.")
         question = Task(text="Как называется проект?", session_id=CLI_SESSION_ID)
         handle = await runtime.submit(question)
+        assert not handle.done
+        release_approval.set()
+        await telegram_task
         await handle.result()
 
     assert not tool.calls
