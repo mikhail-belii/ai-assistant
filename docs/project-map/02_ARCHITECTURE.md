@@ -1,0 +1,136 @@
+# 02 — Архитектура и связи компонентов
+
+## Слоистая модель
+
+```
+┌────────────────────────────────────────────────────────────┐
+│  interfaces/          CLI (консоль) + Telegram-бот          │  UI, ввод-вывод
+├────────────────────────────────────────────────────────────┤
+│  app/bootstrap.py     build_runtime — композиция (DI)       │  сборка
+├────────────────────────────────────────────────────────────┤
+│  harness/             политики, подтверждения, песочница,   │  обвязка
+│                       хранение истории, трейсинг            │
+├────────────────────────────────────────────────────────────┤
+│  core/                agent, runtime, context, models,      │  ядро
+│                       llm, tools                            │
+│  tools_builtin/       встроенные инструменты                │  инструменты
+│  memory/              векторная память (ChromaDB)           │  память
+│  skills/              каталог скиллов                       │  скиллы
+├────────────────────────────────────────────────────────────┤
+│  core/contracts/      модели данных и протоколы             │  «общий язык»
+└────────────────────────────────────────────────────────────┘
+```
+
+Направление зависимостей — **сверху вниз**: `interfaces → app → harness/core →
+contracts`. Контракты ни от чего в проекте не зависят (кроме одноранговых
+pydantic-моделей внутри `contracts/`), что позволяет подменять любую реализацию
+на заглушку (см. `testing/fakes.py`).
+
+## Ключевые компоненты и их связи
+
+- **AgentRuntime** (`core/runtime/runtime.py`) — владеет `Agent`, `SessionStore`,
+  списком `EventSink`, `ModelRegistry`. Принимает `Task`, ведёт две очереди
+  (`owner` / `autonomous`) и очередь `paused`, выдаёт `TaskHandle`.
+- **Agent** (`core/agent/loop.py`) — агентный цикл. Владеет `ToolRegistry`,
+  `ContextManager`, `ApprovalGate`, `Sandbox`, `MemoryStore`, `ModelResolver`,
+  `response_filter`. `run(task, history, control)` — асинхронный генератор событий.
+- **ContextManager** (`core/context/manager.py`) — сборка системного промпта из
+  `ContextContributor` и подготовка списка сообщений (пересказ/обрезка/выкидывание).
+- **ModelRegistry** (`core/models/registry.py`) — объединяет профили из
+  `models.toml` и SQLite (`SqliteProfileStore`), разрешает модель в
+  `ResolvedModel(client, settings, limits)`.
+- **OpenAICompatibleClient** (`core/llm/openai_compatible.py`) — единый адаптер
+  LLM API.
+- **ToolRegistry** (`core/tools/registry.py`) — регистрация инструментов, валидация
+  аргументов, таймауты, обрезка вывода, единая обработка ошибок.
+- **ApprovalGate + PolicySet** (`harness/approvals.py`, `harness/policy.py`) —
+  решение allow/deny/ask по уровню риска и спискам разрешённых/запрещённых
+  инструментов.
+- **LocalSandbox** (`harness/sandbox.py`) — выполнение команд оболочки в workdir.
+- **SqliteSessionStore** (`harness/sessions.py`) — история диалогов.
+- **JsonlTracer** (`harness/tracing.py`) — запись событий в JSONL.
+- **ChromaMemoryStore** (`memory/store.py`) — векторная память; **OpenAICompatibleEmbedder**
+  (`memory/embedder.py`) — эмбеддинги через API.
+- **DirectorySkillCatalog** (`skills/catalog.py`) — чтение скиллов.
+- **build_runtime** (`app/bootstrap.py`) — собирает всё вместе по `Settings` и `Plugins`.
+
+## Диаграмма компонентов (Mermaid)
+
+```mermaid
+flowchart TB
+    subgraph UI["interfaces"]
+        CLI["cli.py — консоль"]
+        TG["telegram.py — бот"]
+    end
+
+    subgraph Core["core + harness"]
+        RT["AgentRuntime<br/>очереди, приоритет, пауза/отмена"]
+        AG["Agent<br/>агентный цикл"]
+        CM["ContextManager<br/>промпт, пересказ, токены"]
+        MR["ModelRegistry<br/>профили моделей"]
+        TR["ToolRegistry<br/>схемы, проверка, таймауты"]
+        GATE["ApprovalGate + PolicySet"]
+        SB["LocalSandbox"]
+        SS["SqliteSessionStore"]
+    end
+
+    subgraph Ext["Инструменты / память / скиллы"]
+        TB["tools_builtin<br/>list_files, read_file, run_command,<br/>remember, forget, clear_all,<br/>web_search, web_read"]
+        MEM["ChromaMemoryStore<br/>+ OpenAICompatibleEmbedder"]
+        SK["DirectorySkillCatalog"]
+    end
+
+    subgraph Out["Внешний мир"]
+        LLM["OpenAI-совместимые провайдеры<br/>(Ollama, DeepSeek, ...)"]
+        EMB["Embedding API"]
+        WEB["Bing RSS + Mwmbl"]
+        TGAPI["Telegram Bot API"]
+    end
+
+    CLI -->|"Task"| RT
+    TG -->|"Task"| RT
+    RT --> AG
+    RT --> SS
+    AG --> CM
+    AG --> MR
+    AG --> GATE
+    AG --> TR
+    AG --> SB
+    AG --> MEM
+    TR --> TB
+    CM --> SK
+    CM --> MEM
+    MR --> LLM
+    MEM --> EMB
+    TB --> WEB
+    TG --> TGAPI
+    RT -->|"события"| SINK["EventSink<br/>JsonlTracer, ..."]
+```
+
+## Границы и правила изоляции
+
+- `core/contracts/` — **нельзя менять несовместимо**: существующие поля/методы не
+  удаляются и не переименовываются, новые поля — со значениями по умолчанию
+  (правило из README, раздел «Разработка»).
+- `app/bootstrap.py::build_runtime` — единственная точка сборки; новые модули
+  подключаются через `Plugins` (tool_providers, event_sinks, policies,
+  session_store, llm, models, skill_catalog, memory_store, context_contributors).
+- Песочница и файловые инструменты ограничены `workdir` (`Settings.resolved_workdir()`),
+  читать файлы с секретами запрещено (`tools_builtin/filesystem.py::is_secret`).
+- Ключи провайдеров хранятся зашифрованными (Fernet, `ASSISTANT_SECRET_KEY`).
+
+## Взаимосвязи по импортам (ключевые рёбра)
+
+| Импортёр | Зависимость | Причина |
+|---|---|---|
+| `app/bootstrap.py` | `core.*`, `harness.*`, `skills`, `tools_builtin`, `memory` | композиция |
+| `interfaces/cli.py` | `app`, `config`, `core.*`, `interfaces.commands`, `interfaces.telegram` | запуск и показ событий |
+| `interfaces/commands.py` | `core.models`, `core.runtime`, `skills.invocation` | команды моделей |
+| `interfaces/telegram.py` | `core.contracts`, `core.runtime`, `interfaces.commands` | бот |
+| `core/agent/loop.py` | `core.context`, `core.contracts`, `core.models`, `core.tools`, `harness.approvals` | цикл |
+| `core/context/contributors.py` | `core.contracts`, `skills.invocation` | сборка промпта |
+| `core/models/registry.py` | `core.llm`, `core.context`, `core.models.*` | реестр моделей |
+| `core/tools/registry.py` | `core.contracts` | реестр инструментов |
+| `harness/approvals.py` | `core.contracts`, `harness.policy` | подтверждения |
+| `memory/store.py` | `core.contracts`, `memory.embedder`, `chromadb` | память |
+| `tools_builtin/web.py` | `core.contracts`, `tools_builtin.web_pages`, `tools_builtin.web_safety` | веб-поиск |
