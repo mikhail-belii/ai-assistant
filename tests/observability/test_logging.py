@@ -94,3 +94,22 @@ def test_configure_logging_installs_json_handlers(
     finally:
         for handler in captured_handlers:
             handler.close()
+
+
+def test_default_log_level_is_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: list[tuple[int, list[logging.Handler]]] = []
+
+    def fake_basicConfig(level: int, handlers: list[logging.Handler], force: bool) -> None:
+        captured.append((level, handlers))
+
+    monkeypatch.setattr(logging, "basicConfig", fake_basicConfig)
+
+    try:
+        configure_logging(Settings.load(None))
+        assert captured[0][0] == logging.WARNING
+    finally:
+        for _, handlers in captured:
+            for handler in handlers:
+                handler.close()

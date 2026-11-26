@@ -296,12 +296,14 @@ def build_context(
     if catalog is not None:
         contributors.append(SkillsContributor(catalog))
     contributors.extend(plugins.context_contributors)
+    memory_contributors: list[ContextContributor] = []
     if plugins.memory_store is not None:
+        # Политика — часть статических правил; найденные факты — динамический контекст.
         contributors.append(MemoryPolicyContributor())
-        contributors.append(
+        memory_contributors.append(
             MemoryContributor(plugins.memory_store, limit=settings.memory_recall_limit)
         )
-    return ContextManager(contributors)
+    return ContextManager(contributors, memory_contributors=memory_contributors)
 
 
 def _environment(settings: Settings) -> dict[str, str]:

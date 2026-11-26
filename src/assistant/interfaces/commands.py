@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
@@ -17,6 +17,7 @@ from assistant.core.models import (
     generate_secret_key,
 )
 from assistant.core.runtime import AgentRuntime
+from assistant.interfaces.display import OutputCategory, OutputFilter, parse_switch
 from assistant.observability.usage import get_usage_store
 from assistant.skills.invocation import web_research_query
 
@@ -38,6 +39,7 @@ class Prompter(Protocol):
 class ChatState:
     session_id: str
     model: str | None = None
+    outputs: OutputFilter = field(default_factory=OutputFilter)
 
 
 class WizardCancelled(Exception):
@@ -62,6 +64,7 @@ class CommandHandler:
             "/skill": (self._skill_help, "проверить информацию: /skill web-research <запрос>"),
             "/logs": (self._logs, "уровень видимости логов: /logs [debug/info/warning/error]"),
             "/usage": (self._usage, "учёт токенов за today/7d: /usage [today|7d]"),
+            "/show": (self._show, "видимость системных выводов: /show [категория] [on|off]"),
         }
 
     @property
@@ -162,6 +165,37 @@ class CommandHandler:
             return
         logging.root.setLevel(level)
         await io.say(f"Уровень логирования изменён на {level_name.lower()}")
+
+    async def _show(self, argument: str, state: ChatState, io: Prompter) -> None:
+        parts = argument.lower().split()
+        if not parts:
+            await io.say(state.outputs.describe())
+            return
+        if len(parts) > 2:
+            await io.say("Использование: /show [категория] [on|off]")
+            return
+        enabled = parse_switch(parts[1]) if len(parts) == 2 else None
+        if len(parts) == 2 and enabled is None:
+            await io.say(f"Некорректное значение '{parts[1]}'. Используй on или off.")
+            return
+        if parts[0] == "all":
+            if enabled is None:
+                await io.say("Укажи on или off: /show all off")
+                return
+            state.outputs.set_all(enabled)
+            await io.say(f"Все системные выводы: {'включены' if enabled else 'выключены'}.")
+            return
+        try:
+            category = OutputCategory(parts[0])
+        except ValueError:
+            names = ", ".join(item.value for item in OutputCategory)
+            await io.say(f"Неизвестная категория '{parts[0]}'. Категории: {names}")
+            return
+        if enabled is None:
+            enabled = state.outputs.toggle(category)
+        else:
+            state.outputs.set(category, enabled)
+        await io.say(f"{category.value}: {'включено' if enabled else 'выключено'}.")
 
     async def _usage(self, argument: str, state: ChatState, io: Prompter) -> None:
         del state

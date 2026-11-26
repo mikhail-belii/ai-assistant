@@ -1,7 +1,7 @@
 {
   "uid": "assistant-tokens",
   "title": "AI Assistant — токены и задачи",
-  "description": "Накопительные счётчики из OTLP: токены, задачи, ошибки и подтверждения. Для коротких CLI-запусков используйте абсолютные значения: rate()/increase() дают 0, если счётчик экспортируется один раз при выходе.",
+  "description": "Накопительные счётчики из OTLP: токены, задачи, ошибки и подтверждения. Для коротких CLI-запусков используйте абсолютные значения: rate()/increase() дают 0, если счётчик экспортируется один раз при выходе. В легенде панелей показывается Last (текущее значение счётчика), а не Sum: суммирование то накопленных значений завышает итог в числе опросов.",
   "tags": ["assistant", "opentelemetry"],
   "timezone": "browser",
   "schemaVersion": 39,
@@ -29,7 +29,7 @@
         "overrides": []
       },
       "options": {
-        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["sum"] },
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"] },
         "tooltip": { "mode": "multi" }
       },
       "targets": [
@@ -52,7 +52,7 @@
         "overrides": []
       },
       "options": {
-        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["sum"] },
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"] },
         "tooltip": { "mode": "multi" }
       },
       "targets": [
@@ -74,7 +74,7 @@
         "overrides": []
       },
       "options": {
-        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["sum"] },
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"] },
         "tooltip": { "mode": "multi" }
       },
       "targets": [
@@ -88,7 +88,7 @@
     {
       "id": 4,
       "type": "timeseries",
-      "title": "Ошибки выполнения (всего)",
+      "title": "Ошибки выполнения",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": {
@@ -96,7 +96,7 @@
         "overrides": []
       },
       "options": {
-        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["sum"] },
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"] },
         "tooltip": { "mode": "multi" }
       },
       "targets": [
@@ -110,7 +110,7 @@
     {
       "id": 5,
       "type": "timeseries",
-      "title": "Решения по подтверждениям (всего)",
+      "title": "Решения по подтверждениям",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": {
@@ -118,7 +118,7 @@
         "overrides": []
       },
       "options": {
-        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["sum"] },
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"] },
         "tooltip": { "mode": "multi" }
       },
       "targets": [
@@ -132,7 +132,7 @@
     {
       "id": 6,
       "type": "timeseries",
-      "title": "Очередь задач: источник и интерфейс (всего)",
+      "title": "Очередь задач: источник и интерфейс",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": {
@@ -140,7 +140,7 @@
         "overrides": []
       },
       "options": {
-        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["sum"] },
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"] },
         "tooltip": { "mode": "multi" }
       },
       "targets": [
@@ -163,7 +163,7 @@
         "overrides": []
       },
       "options": {
-        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["sum"] },
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"] },
         "tooltip": { "mode": "multi" }
       },
       "targets": [

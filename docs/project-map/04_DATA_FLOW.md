@@ -51,7 +51,7 @@ tool_call_started → (approval_requested → approval_resolved) → tool_call_f
 → (context_compacted)* → run_finished|run_failed`. Для автономных задач при
 появлении поручения владельца: `task_paused → ... → task_resumed`.
 
-## 3. Поток контекста (сборка системного промпта)
+## 3. Поток контекста (системный промпт и память)
 
 ```
 ContextManager.build_system_prompt(base, task)
@@ -59,12 +59,15 @@ ContextManager.build_system_prompt(base, task)
   + SkillsContributor        → «## Скиллы» (список + полный текст вызванного скилла)
   + [plugins.context_contributors]
   + MemoryPolicyContributor  → «## Долговременная память» (правила remember/forget)
-  + MemoryContributor        → «## Что ты помнишь» (recall по тексту задачи, score)
+
+ContextManager.build_memory_context(task)
+  + MemoryContributor        → «## Что ты помнишь» (recall по тексту задачи)
 ```
 
-`MemoryContributor.recall` берёт до `memory_recall_limit` записей, отсортированных
-по cosine similarity, с порогом `memory_recall_threshold` и окном
-`memory_near_max_score_window`.
+`MemoryContributor.recall` берёт до `memory_recall_limit` записей с score не ниже
+`memory_recall_threshold`; в текст для модели score не попадает. Результат уходит
+модели отдельным system-сообщением перед текущей репликой пользователя и не
+сохраняется в истории сессии.
 
 ## 4. Поток памяти (ChromaDB)
 

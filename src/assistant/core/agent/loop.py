@@ -12,7 +12,7 @@ from opentelemetry.trace import Status, StatusCode
 from opentelemetry.util.types import AttributeValue
 
 from assistant.core.agent.control import RunCancelledError, RunControl
-from assistant.core.context import ContextManager, LLMSummarizer, raw_text_tokens
+from assistant.core.context import ContextManager, LLMSummarizer, estimate_tokens, raw_text_tokens
 from assistant.core.contracts import (
     AgentEvent,
     ApprovalRequested,
@@ -53,6 +53,27 @@ logger = logging.getLogger(__name__)
 SUMMARY_MAX_OUTPUT_TOKENS = 4096
 
 INTERRUPTED_TOOL_RESULT = "Выполнение прервано: задача была остановлена до получения результата."
+
+
+def _inject_memory_context(
+    messages: list[Message], memory_context: str, user_message: Message
+) -> list[Message]:
+    """Вставить память отдельным system-сообщением прямо перед репликой задачи."""
+    if not memory_context:
+        return messages
+    result = list(messages)
+    index = next((i for i, message in enumerate(result) if message is user_message), None)
+    if index is None:
+        index = next(
+            (
+                i
+                for i in range(len(result) - 1, -1, -1)
+                if result[i].role == "user" and result[i].content == user_message.content
+            ),
+            len(result),
+        )
+    result.insert(index, Message.system(memory_context))
+    return result
 
 
 class Agent:
@@ -123,9 +144,7 @@ class Agent:
                 try:
                     with trace.use_span(run_span, end_on_exit=False):
                         model = self._resolve_model(task)
-                        update_task_context(
-                            model=model.settings.model, model_profile=model.name
-                        )
+                        update_task_context(model=model.settings.model, model_profile=model.name)
                         logger.info(
                             "Выбрана модель %s (профиль %s)", model.settings.model, model.name
                         )
@@ -142,8 +161,13 @@ class Agent:
                     system_prompt = await self._context.build_system_prompt(
                         self._system_prompt, task
                     )
+                    memory_context = await self._context.build_memory_context(task)
                 yield RunStarted(
-                    task_id=task.id, text=task.text, system_prompt=system_prompt, model=model.name
+                    task_id=task.id,
+                    text=task.text,
+                    system_prompt=system_prompt,
+                    memory_context=memory_context,
+                    model=model.name,
                 )
 
                 user_message = Message.user(task.text)
@@ -160,6 +184,8 @@ class Agent:
                 overhead = raw_text_tokens(
                     json.dumps([s.model_dump() for s in specs], ensure_ascii=False)
                 )
+                if memory_context:
+                    overhead += estimate_tokens([Message.system(memory_context)])
                 summary_state = self._context.initial_state(task.session_id, history)
                 summarizer = self._make_summarizer(model) if self._summarize else None
                 usage = Usage()
@@ -266,9 +292,12 @@ class Agent:
                                 ):
                                     llm_started = time.perf_counter()
                                     try:
+                                        request_messages = _inject_memory_context(
+                                            prepared.messages, memory_context, user_message
+                                        )
                                         response = await control.guard(
                                             model.client.complete(
-                                                prepared.messages, specs, model.settings
+                                                request_messages, specs, model.settings
                                             )
                                         )
                                     except RunCancelledError:

@@ -57,6 +57,7 @@ sequenceDiagram
     RT->>AG: run(task, history, control)
     AG->>MR: resolve(model) → ResolvedModel
     AG->>CM: build_system_prompt(base, task)
+    AG->>CM: build_memory_context(task)
     loop по шагам (max_steps/tokens)
         AG->>CM: prepare(messages) → summary/compact/truncate/drop
         AG->>LLM: complete(messages, specs, settings)

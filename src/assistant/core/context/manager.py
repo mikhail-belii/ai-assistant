@@ -72,8 +72,11 @@ class ContextManager:
         contributors: Iterable[ContextContributor] = (),
         limits: ContextLimits | None = None,
         counter: TokenCounter | None = None,
+        *,
+        memory_contributors: Iterable[ContextContributor] = (),
     ) -> None:
         self._contributors = list(contributors)
+        self._memory_contributors = list(memory_contributors)
         self._limits = limits or ContextLimits()
         self._counter = counter or TokenCounter()
         self._session_summaries: dict[str, _CachedSummary] = {}
@@ -89,19 +92,36 @@ class ContextManager:
     def add_contributor(self, contributor: ContextContributor) -> None:
         self._contributors.append(contributor)
 
+    def add_memory_contributor(self, contributor: ContextContributor) -> None:
+        """Добавить источник динамической памяти, отдельный от системного промпта."""
+        self._memory_contributors.append(contributor)
+
     async def build_system_prompt(self, base: str, task: Task) -> str:
         sections = [base.strip()]
         for contributor in self._contributors:
-            try:
-                section = await contributor.contribute(task)
-            except Exception:
-                logger.exception(
-                    "Источник контекста %s упал, раздел пропущен", type(contributor).__name__
-                )
-                continue
-            if section and section.strip():
-                sections.append(section.strip())
+            section = await self._contribute(contributor, task)
+            if section:
+                sections.append(section)
         return "\n\n".join(sections)
+
+    async def build_memory_context(self, task: Task) -> str:
+        """Собрать найденные воспоминания в отдельный блок для задачи."""
+        sections: list[str] = []
+        for contributor in self._memory_contributors:
+            section = await self._contribute(contributor, task)
+            if section:
+                sections.append(section)
+        return "\n\n".join(sections)
+
+    async def _contribute(self, contributor: ContextContributor, task: Task) -> str | None:
+        try:
+            section = await contributor.contribute(task)
+        except Exception:
+            logger.exception(
+                "Источник контекста %s упал, раздел пропущен", type(contributor).__name__
+            )
+            return None
+        return section.strip() if section and section.strip() else None
 
     def initial_state(self, session_id: str, history: Sequence[Message]) -> SummaryState:
         cached = self._session_summaries.get(session_id)

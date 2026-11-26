@@ -38,6 +38,9 @@ class RunStarted(_Event):
     type: Literal["run_started"] = "run_started"
     text: str
     system_prompt: str = ""
+    # Динамические данные (сейчас — найденные воспоминания) отправляются модели
+    # отдельным сообщением и не смешиваются со статическим системным промптом.
+    memory_context: str = ""
     model: str = ""
 
 

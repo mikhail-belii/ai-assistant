@@ -1,20 +1,31 @@
 from pathlib import Path
 
 from assistant.core.agent import Agent
+from assistant.core.context import ContextManager, MemoryContributor
 from assistant.core.contracts import (
     AgentEvent,
     Budget,
     GenerationSettings,
     LLMError,
+    MemoryItem,
+    Message,
     RunFailed,
     RunFinished,
+    RunStarted,
     Task,
     ToolCall,
     ToolCallFinished,
     Usage,
 )
 from assistant.core.tools import ToolRegistry
-from assistant.testing import EchoTool, FakeLLMClient, call, reply_text, reply_tool_calls
+from assistant.testing import (
+    EchoTool,
+    FakeLLMClient,
+    InMemoryMemoryStore,
+    call,
+    reply_text,
+    reply_tool_calls,
+)
 
 
 def make_agent(llm: FakeLLMClient, *tools: EchoTool) -> Agent:
@@ -43,6 +54,54 @@ async def test_text_answer_finishes_in_one_step() -> None:
     assert result.usage.total_tokens == 13
     roles = [m.role for m in llm.requests[0].messages]
     assert roles == ["system", "user"]
+
+
+async def test_recalled_memory_goes_as_separate_message_and_not_into_history() -> None:
+    store = InMemoryMemoryStore([MemoryItem(text="Владелец пьёт кофе без сахара", tags=["кофе"])])
+    context = ContextManager(memory_contributors=[MemoryContributor(store)])
+    llm = FakeLLMClient([reply_text("Понял")])
+    agent = Agent(
+        llm=llm,
+        settings=GenerationSettings(model="fake"),
+        system_prompt="Ты тестовый агент.",
+        context=context,
+    )
+    task = Task(text="что ты помнишь про кофе")
+
+    events = await collect(agent, task)
+
+    messages = llm.requests[0].messages
+    assert [m.role for m in messages] == ["system", "system", "user"]
+    assert "Владелец пьёт кофе без сахара" in messages[1].content
+    assert "Владелец пьёт кофе без сахара" not in messages[0].content
+    started = next(event for event in events if isinstance(event, RunStarted))
+    assert started.memory_context == messages[1].content
+    finished = next(event for event in events if isinstance(event, RunFinished))
+    assert all(message.role != "system" for message in finished.new_messages)
+
+
+async def test_memory_goes_right_before_current_task_after_history() -> None:
+    store = InMemoryMemoryStore([MemoryItem(text="кофе", tags=["кофе"])])
+    llm = FakeLLMClient([reply_text("Ответ")])
+    agent = Agent(
+        llm=llm,
+        settings=GenerationSettings(model="fake"),
+        system_prompt="База",
+        context=ContextManager(memory_contributors=[MemoryContributor(store)]),
+    )
+
+    await agent.run_to_end(
+        Task(text="что про кофе"),
+        history=[Message.user("привет"), Message.assistant("здравствуй")],
+    )
+
+    assert [m.role for m in llm.requests[0].messages] == [
+        "system",
+        "user",
+        "assistant",
+        "system",
+        "user",
+    ]
 
 
 async def test_tool_call_result_goes_back_to_model() -> None:

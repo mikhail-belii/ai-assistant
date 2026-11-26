@@ -20,7 +20,7 @@ _SPAN_ID = 0xABCDEF1234567890
 
 def test_mask_secrets_covers_keys_and_bearer_tokens() -> None:
     line = (
-        'OPENAI_API_KEY=sk-abcdefgh1234 bearer Bearer token123456 api_key=xyz123456 '
+        "OPENAI_API_KEY=sk-abcdefgh1234 bearer Bearer token123456 api_key=xyz123456 "
         "password=hunter2"
     )
     masked = redact_text(line)
@@ -86,6 +86,21 @@ def test_redact_event_keeps_metadata_and_drops_content_by_default() -> None:
     assert record["model"] == "fake"
     assert record["text"] == ""
     assert record["system_prompt"] == ""
+
+
+def test_memory_context_is_blanked_by_default() -> None:
+    set_config(ObservabilityConfig())
+    record = redact_event(
+        RunStarted(
+            task_id="task-1",
+            text="x",
+            system_prompt="инструкция",
+            memory_context="приватное воспоминание",
+        )
+    )
+
+    assert record["memory_context"] == ""
+    assert "приватное воспоминание" not in str(record)
 
 
 def test_capture_content_is_limited_and_still_masks_secrets() -> None:

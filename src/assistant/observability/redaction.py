@@ -20,16 +20,19 @@ _SECRET_PATTERNS = (
 )
 
 # Содержимое по умолчанию в трейсы не попадает: только метаданные события.
-_BLANK_KEYS = frozenset({
-    "text",
-    "system_prompt",
-    "content",
-    "reasoning",
-    "answer",
-    "instruction",
-    "task_text",
-    "invalid_arguments",
-})
+_BLANK_KEYS = frozenset(
+    {
+        "text",
+        "system_prompt",
+        "memory_context",
+        "content",
+        "reasoning",
+        "answer",
+        "instruction",
+        "task_text",
+        "invalid_arguments",
+    }
+)
 _MESSAGE_KEYS = frozenset({"new_messages"})
 _ARGUMENT_KEYS = frozenset({"arguments"})
 

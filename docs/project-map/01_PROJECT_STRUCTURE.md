@@ -65,7 +65,8 @@ src/assistant/
 ├── interfaces/           # UI: консоль и Telegram
 │   ├── __init__.py       # → ChatState, CommandHandler, Prompter, WizardCancelled
 │   ├── cli.py            # консольный клиент (run_cli, console_loop, main)
-│   ├── commands.py       # CommandHandler — команды /help /models /model ... 
+│   ├── commands.py       # CommandHandler — команды /help /models /model /show ...
+│   ├── display.py        # OutputCategory, OutputFilter — категории системных выводов
 │   ├── telegram.py       # TelegramInterface — бот, inline-подтверждения
 │   └── telegram_smoke.py # проверочный Telegram-бот
 │
@@ -120,7 +121,7 @@ tests/                    # тесты (pytest, asyncio auto)
 │                         # test_cancellation
 ├── harness/              # test_policy, test_approvals, test_tracing, test_sessions, test_sandbox
 ├── app/                  # test_bootstrap
-├── interfaces/           # test_commands, test_telegram
+├── interfaces/           # test_cli, test_commands, test_telegram
 └── observability/        # test_lifecycle, test_logging, test_redaction, test_retention,
                           # test_sampling, test_spans, test_tool_metrics, test_usage
 ```

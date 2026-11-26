@@ -38,8 +38,8 @@
 
 | Файл | Сущность | Ответственность |
 |---|---|---|
-| `manager.py` | `ContextManager`, `ContextLimits`, `SummaryState`, `PreparedContext` | `build_system_prompt`, `prepare` (summary/compact/truncate/drop), кэш сводок по сессиям, `initial_state`/`remember`/`forget` |
-| `contributors.py` | `SkillsContributor`, `MemoryContributor`, `MemoryPolicyContributor`, `LoadSkillTool`, `StaticSection`, `DynamicSection` | секции системного промпта |
+| `manager.py` | `ContextManager`, `ContextLimits`, `SummaryState`, `PreparedContext` | `build_system_prompt`, `build_memory_context`, `prepare` (summary/compact/truncate/drop), кэш сводок по сессиям, `initial_state`/`remember`/`forget` |
+| `contributors.py` | `SkillsContributor`, `MemoryContributor`, `MemoryPolicyContributor`, `LoadSkillTool`, `StaticSection`, `DynamicSection` | секции системного промпта и отдельный блок найденной памяти |
 | `summarizer.py` | `LLMSummarizer`, `SummaryResult`, `render_transcript` | пересказ истории моделью |
 | `tokens.py` | `TokenCounter`, `estimate_tokens`, `raw_text_tokens` | оценка токенов (chars/3 + 4/сообщение) и калибровка по реальному usage |
 
@@ -92,8 +92,9 @@
 
 | Файл | Сущность | Ответственность |
 |---|---|---|
-| `cli.py` | `run_cli`, `console_loop`, `show`, `ConsolePrompter`, `ConsoleApprovalHandler`, `main` | консоль; при наличии Telegram-токена запускает и бота |
-| `commands.py` | `CommandHandler`, `ChatState`, `Prompter` | команды `/help /models /model /default /add_provider /remove_provider /check /new /skill /logs` |
+| `cli.py` | `run_cli`, `console_loop`, `ConsoleRenderer`, `ConsolePrompter`, `ConsoleApprovalHandler`, `main` | консоль; единый стиль служебных выводов `[имя] … [/имя]`; при наличии Telegram-токена запускает и бота |
+| `commands.py` | `CommandHandler`, `ChatState`, `Prompter` | команды `/help /models /model /default /add_provider /remove_provider /check /new /skill /logs /usage /show` |
+| `display.py` | `OutputCategory`, `OutputFilter`, `parse_switch` | категории системных выводов и их видимость (команда `/show`) |
 | `telegram.py` | `TelegramInterface`, `TelegramPrompter`, `send_text` | бот: обработка сообщений, inline-подтверждения (`approval:` callbacks) |
 | `telegram_smoke.py` | `run`, `main` | проверочный бот (отвечает на `/start`) |
 

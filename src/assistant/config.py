@@ -67,8 +67,7 @@ class Settings(BaseSettings):
     web_blocked_domains: tuple[str, ...] = ()
     web_hidden_terms: tuple[str, ...] = ()
 
-    # Наблюдаемость: логи, трассировка, учёт токенов (этапы 0–4 плана).
-    log_level: str = "INFO"
+    log_level: str = "WARNING"
     log_format: Literal["json", "text"] = "text"
     log_file: Path | None = None
     tracing_enabled: bool = False
