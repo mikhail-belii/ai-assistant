@@ -27,6 +27,7 @@ from assistant.core.runtime import AgentRuntime
 from assistant.interfaces.commands import ChatState, CommandHandler
 from assistant.interfaces.telegram import TelegramInterface
 from assistant.observability import configure_logging, set_interface
+from assistant.tools_builtin.web_safety import WEB_TOOLS
 
 CLI_SESSION_ID = "console"
 YES = {"y", "yes", "д", "да"}
@@ -78,9 +79,12 @@ def show(event: AgentEvent) -> None:
             print(f"  ✗ отклонено ({event.decided_by}): {event.reason or 'без причины'}")
         case ToolCallFinished():
             mark = "ошибка" if event.result.is_error else "ок"
-            preview = event.result.content[:120].replace("\n", " | ")
-            print(f"  → {event.call.name}({event.call.arguments})")
-            print(f"    ← [{mark}, {event.duration_ms} мс] {preview}")
+            if event.call.name in WEB_TOOLS:
+                print(f"  → {event.call.name}: {mark}, {event.duration_ms} мс")
+            else:
+                preview = event.result.content[:120].replace("\n", " | ")
+                print(f"  → {event.call.name}({event.call.arguments})")
+                print(f"    ← [{mark}, {event.duration_ms} мс] {preview}")
         case RunFinished():
             note = "" if event.stop_reason == "completed" else f" (остановлен: {event.stop_reason})"
             print(f"\nАссистент{note}: {event.answer}")

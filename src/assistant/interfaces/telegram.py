@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Callable, Coroutine
 from contextlib import asynccontextmanager, suppress
 from uuid import uuid4
 
@@ -77,7 +77,7 @@ class TelegramInterface:
 
     def _message_handler(
         self, runtime: AgentRuntime, state: ChatState
-    ) -> Callable[[Message], Awaitable[None]]:
+    ) -> Callable[[Message], Coroutine[None, None, None]]:
         commands = CommandHandler(runtime)
 
         async def handle(message: Message) -> None:
@@ -93,9 +93,10 @@ class TelegramInterface:
                     await message.answer("Ассистент готов. Отправь поручение или открой /help.")
                 elif name == "/help":
                     await message.answer(
-                        "Команды Telegram: /start, /models, /model, /check, /new, /usage."
+                        "Команды Telegram: /start, /models, /model, /check, /new, /usage.\n"
+                        "Веб-поиск: /skill web-research <запрос>."
                     )
-                elif name in {"/models", "/model", "/check", "/new", "/usage"}:
+                elif name in {"/models", "/model", "/check", "/new", "/usage", "/skill"}:
                     if name == "/new" and not runtime.is_idle():
                         await message.answer("Дождись завершения задач перед очисткой истории.")
                         return
@@ -112,6 +113,8 @@ class TelegramInterface:
             self._chats[task.id] = chat_id
             try:
                 handle = await runtime.submit(task)
+                with suppress(TelegramAPIError):
+                    await self.bot.send_message(chat_id, "Задача принята.")
                 result = await handle.result()
                 if isinstance(result, RunFailed):
                     await message.answer(f"Задача завершилась ошибкой. Трейс: {task.id}")

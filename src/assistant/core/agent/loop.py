@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import AsyncGenerator, Sequence
+from collections.abc import AsyncGenerator, Callable, Sequence
 from pathlib import Path
 
 from opentelemetry import trace
@@ -70,6 +70,8 @@ class Agent:
         summarize: bool = True,
         summary_model: str | None = None,
         memory_store: MemoryStore | None = None,
+        initial_tool_call: Callable[[Task], ToolCall | None] | None = None,
+        response_filter: Callable[[str, set[str]], str] | None = None,
     ) -> None:
         if models is None and (llm is None or settings is None):
             raise ValueError("Агенту нужен либо реестр моделей (models), либо llm и settings")
@@ -85,6 +87,8 @@ class Agent:
         self._summarize = summarize
         self._summary_model = summary_model
         self._memory_store = memory_store
+        self._initial_tool_call = initial_tool_call
+        self._response_filter = response_filter
 
     @property
     def tools(self) -> ToolRegistry:
@@ -162,6 +166,8 @@ class Agent:
                 step = 0
                 provider = provider_from_base_url(model.base_url)
                 update_task_context(provider=provider)
+                initial_call = self._initial_tool_call(task) if self._initial_tool_call else None
+                used_tools: set[str] = {initial_call.name} if initial_call else set()
 
                 try:
                     while True:
@@ -185,127 +191,148 @@ class Agent:
                                 "assistant.step", attributes={"assistant.step": step}
                             )
                         try:
-                            with (
-                                trace.use_span(run_span, end_on_exit=False),
-                                trace.use_span(step_span, end_on_exit=False),
-                            ):
-                                with tracer.start_as_current_span(
-                                    "assistant.context.prepare"
-                                ) as prepare_span:
-                                    prepared = await control.guard(
-                                        self._context.prepare(
-                                            messages,
-                                            history_end,
-                                            limits=model.limits,
-                                            model=model.name,
-                                            overhead=overhead,
-                                            state=summary_state,
-                                            summarizer=summarizer,
+                            prefetched = initial_call is not None
+                            if prefetched:
+                                assert initial_call is not None
+                                reply = Message.assistant(tool_calls=[initial_call])
+                                initial_call = None
+                            else:
+                                with (
+                                    trace.use_span(run_span, end_on_exit=False),
+                                    trace.use_span(step_span, end_on_exit=False),
+                                ):
+                                    with tracer.start_as_current_span(
+                                        "assistant.context.prepare"
+                                    ) as prepare_span:
+                                        prepared = await control.guard(
+                                            self._context.prepare(
+                                                messages,
+                                                history_end,
+                                                limits=model.limits,
+                                                model=model.name,
+                                                overhead=overhead,
+                                                state=summary_state,
+                                                summarizer=summarizer,
+                                            )
                                         )
-                                    )
-                                    prepare_span.set_attribute(
-                                        "assistant.context.tokens_before", prepared.tokens_before
-                                    )
-                                    prepare_span.set_attribute(
-                                        "assistant.context.tokens_after", prepared.tokens_after
-                                    )
-                                    prepare_span.set_attribute(
-                                        "assistant.context.dropped_messages",
-                                        prepared.dropped_messages,
-                                    )
-                                    prepare_span.set_attribute(
-                                        "assistant.context.compacted_results",
-                                        prepared.compacted_results,
-                                    )
-                                    if prepared.method:
                                         prepare_span.set_attribute(
-                                            "assistant.context.method", prepared.method
+                                            "assistant.context.tokens_before",
+                                            prepared.tokens_before,
                                         )
-                            usage = usage + prepared.summary_usage
-                            if prepared.changed:
-                                yield ContextCompacted(
+                                        prepare_span.set_attribute(
+                                            "assistant.context.tokens_after", prepared.tokens_after
+                                        )
+                                        prepare_span.set_attribute(
+                                            "assistant.context.dropped_messages",
+                                            prepared.dropped_messages,
+                                        )
+                                        prepare_span.set_attribute(
+                                            "assistant.context.compacted_results",
+                                            prepared.compacted_results,
+                                        )
+                                        if prepared.method:
+                                            prepare_span.set_attribute(
+                                                "assistant.context.method", prepared.method
+                                            )
+                                usage = usage + prepared.summary_usage
+                                if prepared.changed:
+                                    yield ContextCompacted(
+                                        task_id=task.id,
+                                        step=step,
+                                        tokens_before=prepared.tokens_before,
+                                        tokens_after=prepared.tokens_after,
+                                        compacted_results=prepared.compacted_results,
+                                        dropped_messages=prepared.dropped_messages,
+                                        method=prepared.method,
+                                        summarized_messages=prepared.summarized_messages,
+                                        usage=prepared.summary_usage,
+                                        model=prepared.summary_model,
+                                    )
+
+                                llm_attrs: dict[str, AttributeValue] = llm_span_attributes(
+                                    model=model.settings.model,
+                                    provider=provider,
+                                    model_profile=model.name,
+                                )
+                                response: LLMResponse | None = None
+                                llm_error: Exception | None = None
+                                llm_duration_ms = 0
+                                with (
+                                    trace.use_span(run_span, end_on_exit=False),
+                                    trace.use_span(step_span, end_on_exit=False),
+                                    tracer.start_as_current_span(
+                                        "llm.generate", attributes=llm_attrs
+                                    ) as llm_span,
+                                ):
+                                    llm_started = time.perf_counter()
+                                    try:
+                                        response = await control.guard(
+                                            model.client.complete(
+                                                prepared.messages, specs, model.settings
+                                            )
+                                        )
+                                    except RunCancelledError:
+                                        raise
+                                    except Exception as e:
+                                        llm_error = e
+                                        trace.get_current_span().set_status(
+                                            Status(StatusCode.ERROR, type(e).__name__)
+                                        )
+                                        run_span.set_status(
+                                            Status(StatusCode.ERROR, type(e).__name__)
+                                        )
+                                        logger.warning(
+                                            "LLM-запрос завершился ошибкой: %s", type(e).__name__
+                                        )
+                                    else:
+                                        llm_duration_ms = int(
+                                            (time.perf_counter() - llm_started) * 1000
+                                        )
+                                        assert response is not None
+                                        llm_span.set_attributes(usage_attributes(response.usage))
+                                        llm_span.set_attribute(
+                                            "assistant.llm.duration_ms", llm_duration_ms
+                                        )
+
+                                if llm_error is not None:
+                                    yield RunFailed(
+                                        task_id=task.id,
+                                        error=f"{type(llm_error).__name__}: {llm_error}",
+                                        steps=step,
+                                        usage=usage,
+                                        new_messages=repair_history(new_messages),
+                                    )
+                                    return
+                                assert response is not None
+                                usage = usage + response.usage
+                                self._context.counter.calibrate(
+                                    model.name, prepared.raw_tokens, response.usage.input_tokens
+                                )
+                                reply = response.message
+                                reasoning = response.reasoning
+                                if self._response_filter is not None:
+                                    used_tools.update(call.name for call in reply.tool_calls)
+                                    reply = reply.model_copy(
+                                        update={
+                                            "content": self._response_filter(
+                                                reply.content, used_tools
+                                            )
+                                        }
+                                    )
+                                    if reasoning is not None:
+                                        reasoning = self._response_filter(reasoning, used_tools)
+                                messages.append(reply)
+                                new_messages.append(reply)
+                                yield LLMResponded(
                                     task_id=task.id,
                                     step=step,
-                                    tokens_before=prepared.tokens_before,
-                                    tokens_after=prepared.tokens_after,
-                                    compacted_results=prepared.compacted_results,
-                                    dropped_messages=prepared.dropped_messages,
-                                    method=prepared.method,
-                                    summarized_messages=prepared.summarized_messages,
-                                    usage=prepared.summary_usage,
-                                    model=prepared.summary_model,
+                                    model=response.model,
+                                    usage=response.usage,
+                                    content=reply.content,
+                                    tool_calls=reply.tool_calls,
+                                    reasoning=reasoning,
+                                    duration_ms=llm_duration_ms,
                                 )
-
-                            llm_attrs: dict[str, AttributeValue] = llm_span_attributes(
-                                model=model.settings.model,
-                                provider=provider,
-                                model_profile=model.name,
-                            )
-                            response: LLMResponse | None = None
-                            llm_error: Exception | None = None
-                            llm_duration_ms = 0
-                            with (
-                                trace.use_span(run_span, end_on_exit=False),
-                                trace.use_span(step_span, end_on_exit=False),
-                                tracer.start_as_current_span(
-                                    "llm.generate", attributes=llm_attrs
-                                ) as llm_span,
-                            ):
-                                llm_started = time.perf_counter()
-                                try:
-                                    response = await control.guard(
-                                        model.client.complete(
-                                            prepared.messages, specs, model.settings
-                                        )
-                                    )
-                                except RunCancelledError:
-                                    raise
-                                except Exception as e:
-                                    llm_error = e
-                                    trace.get_current_span().set_status(
-                                        Status(StatusCode.ERROR, type(e).__name__)
-                                    )
-                                    run_span.set_status(Status(StatusCode.ERROR, type(e).__name__))
-                                    logger.warning(
-                                        "LLM-запрос завершился ошибкой: %s", type(e).__name__
-                                    )
-                                else:
-                                    llm_duration_ms = int(
-                                        (time.perf_counter() - llm_started) * 1000
-                                    )
-                                    assert response is not None
-                                    llm_span.set_attributes(usage_attributes(response.usage))
-                                    llm_span.set_attribute(
-                                        "assistant.llm.duration_ms", llm_duration_ms
-                                    )
-
-                            if llm_error is not None:
-                                yield RunFailed(
-                                    task_id=task.id,
-                                    error=f"{type(llm_error).__name__}: {llm_error}",
-                                    steps=step,
-                                    usage=usage,
-                                    new_messages=repair_history(new_messages),
-                                )
-                                return
-                            assert response is not None
-                            usage = usage + response.usage
-                            self._context.counter.calibrate(
-                                model.name, prepared.raw_tokens, response.usage.input_tokens
-                            )
-                            reply = response.message
-                            messages.append(reply)
-                            new_messages.append(reply)
-                            yield LLMResponded(
-                                task_id=task.id,
-                                step=step,
-                                model=response.model,
-                                usage=response.usage,
-                                content=reply.content,
-                                tool_calls=reply.tool_calls,
-                                reasoning=response.reasoning,
-                                duration_ms=llm_duration_ms,
-                            )
 
                             if not reply.tool_calls:
                                 yield RunFinished(
@@ -422,9 +449,24 @@ class Agent:
                             for call, (result, duration_ms) in zip(
                                 reply.tool_calls, outcomes, strict=True
                             ):
-                                tool_message = Message.tool(call.id, result.content)
-                                messages.append(tool_message)
-                                new_messages.append(tool_message)
+                                if prefetched:
+                                    # У предварительного вызова нет message от модели.
+                                    evidence = json.dumps(
+                                        {
+                                            "tool": call.name,
+                                            "is_error": result.is_error,
+                                            "content": result.content,
+                                        },
+                                        ensure_ascii=False,
+                                    )
+                                    messages[-1] = Message.user(
+                                        f"{user_message.content}\n\n"
+                                        f"Данные предварительного вызова инструмента:\n{evidence}"
+                                    )
+                                else:
+                                    tool_message = Message.tool(call.id, result.content)
+                                    messages.append(tool_message)
+                                    new_messages.append(tool_message)
                                 yield ToolCallFinished(
                                     task_id=task.id,
                                     step=step,

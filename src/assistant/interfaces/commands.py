@@ -18,6 +18,7 @@ from assistant.core.models import (
 )
 from assistant.core.runtime import AgentRuntime
 from assistant.observability.usage import get_usage_store
+from assistant.skills.invocation import web_research_query
 
 DEFAULT_BASE_URL = "http://localhost:11434/v1"
 DEFAULT_CONTEXT_WINDOW = 8192
@@ -58,6 +59,7 @@ class CommandHandler:
             "/remove_provider": (self._remove_provider, "удалить добавленную модель"),
             "/check": (self._check, "проверить, что модель отвечает: /check <имя>"),
             "/new": (self._new, "очистить историю этого чата"),
+            "/skill": (self._skill_help, "проверить информацию: /skill web-research <запрос>"),
             "/logs": (self._logs, "уровень видимости логов: /logs [debug/info/warning/error]"),
             "/usage": (self._usage, "учёт токенов за today/7d: /usage [today|7d]"),
         }
@@ -68,7 +70,7 @@ class CommandHandler:
 
     @staticmethod
     def is_command(text: str) -> bool:
-        return text.strip().startswith("/")
+        return text.strip().startswith("/") and web_research_query(text) is None
 
     async def handle(self, text: str, state: ChatState, io: Prompter) -> None:
         name, _, argument = text.strip().partition(" ")
@@ -92,6 +94,9 @@ class CommandHandler:
         lines = ["Команды:"]
         lines += [f"  {name} — {description}" for name, (_, description) in self._commands.items()]
         await io.say("\n".join(lines))
+
+    async def _skill_help(self, argument: str, state: ChatState, io: Prompter) -> None:
+        await io.say("Использование: /skill web-research <публичный запрос до 400 символов>")
 
     async def _models(self, argument: str, state: ChatState, io: Prompter) -> None:
         infos = self.registry.profiles()
@@ -153,9 +158,7 @@ class CommandHandler:
         level = level_map.get(level_name)
         if level is None:
             available = ", ".join(level_map.keys())
-            await io.say(
-                f"Неизвестный уровень '{argument}'. Доступные: {available}"
-            )
+            await io.say(f"Неизвестный уровень '{argument}'. Доступные: {available}")
             return
         logging.root.setLevel(level)
         await io.say(f"Уровень логирования изменён на {level_name.lower()}")

@@ -1,0 +1,231 @@
+from __future__ import annotations
+
+import asyncio
+import ipaddress
+import re
+import socket
+from html.parser import HTMLParser
+
+import httpx
+from pydantic import BaseModel, Field
+
+from assistant.tools_builtin.web_safety import DEFAULT_WEB_SAFETY, HIDDEN_SOURCE, WebSafetyPolicy
+
+MAX_BYTES = 1_000_000
+MAX_REDIRECTS = 4
+USER_AGENT = "AssistantWebResearch/1.0"
+_REDIRECTS = {301, 302, 303, 307, 308}
+_BLOCKS = {"h1", "h2", "h3", "p", "li", "tr", "blockquote", "br"}
+_HIDDEN = {"script", "style", "nav", "footer", "aside", "noscript", "template", "svg", "form"}
+_WORD = re.compile(r"\w{3,}")
+
+
+class WebPage(BaseModel):
+    requested_url: str
+    url: str | None = None
+    title: str | None = None
+    published_at: str | None = None
+    passages: list[str] = Field(default_factory=list)
+    filtered: bool = False
+    error: str | None = None
+
+
+class PageContent(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._hidden: list[str] = []
+        self._in_title = False
+        self._title: list[str] = []
+        self._current: list[str] = []
+        self.blocks: list[str] = []
+        self.published_at: str | None = None
+
+    @property
+    def title(self) -> str:
+        return " ".join("".join(self._title).split())[:220]
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in _HIDDEN or tag == "head":
+            self._flush()
+            self._hidden.append(tag)
+        if tag == "title":
+            self._in_title = True
+        if tag == "meta" and self.published_at is None:
+            values = dict(attrs)
+            key = values.get("property") or values.get("name") or values.get("itemprop")
+            if key in {"article:published_time", "datePublished", "citation_publication_date"}:
+                date = (values.get("content") or "").strip()
+                if date:
+                    self.published_at = date[:80]
+        if tag in _BLOCKS:
+            self._flush()
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in _BLOCKS:
+            self._flush()
+        if tag == "title":
+            self._in_title = False
+        if self._hidden and self._hidden[-1] == tag:
+            self._hidden.pop()
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self._title.append(data)
+        elif not self._hidden:
+            self._current.append(data)
+
+    def close(self) -> None:
+        super().close()
+        self._flush()
+
+    def _flush(self) -> None:
+        block = " ".join("".join(self._current).split())
+        self._current.clear()
+        if block:
+            self.blocks.append(block)
+
+
+class PageError(Exception):
+    pass
+
+
+def _is_public_address(address: str) -> bool:
+    ip = ipaddress.ip_address(address)
+    return ip.is_global and not ip.is_multicast and not ip.is_reserved
+
+
+async def _public_addresses(url: httpx.URL) -> list[str]:
+    if (
+        url.scheme not in {"http", "https"}
+        or not url.host
+        or url.userinfo
+        or url.port not in {None, 443 if url.scheme == "https" else 80}
+    ):
+        raise PageError("Допустим только публичный HTTP(S)-адрес без учётных данных")
+    try:
+        host = url.raw_host.decode("ascii")
+        addresses = await asyncio.get_running_loop().getaddrinfo(
+            host,
+            url.port or (443 if url.scheme == "https" else 80),
+            type=socket.SOCK_STREAM,
+        )
+        public = list(
+            dict.fromkeys(
+                str(record[4][0]) for record in addresses if _is_public_address(str(record[4][0]))
+            )
+        )
+    except (OSError, ValueError) as exc:
+        raise PageError("Не удалось определить публичный адрес источника") from exc
+    if not public:
+        raise PageError("Локальные и служебные адреса недоступны")
+    return sorted(public, key=lambda address: ":" in address)
+
+
+async def _fetch(
+    client: httpx.AsyncClient,
+    url: httpx.URL,
+) -> tuple[bytes, str, str] | httpx.URL:
+    addresses = await _public_addresses(url)
+    # Dial a vetted IP, and use the original hostname for TLS verification and HTTP routing.
+    hostname = url.raw_host.decode("ascii")
+    for address in addresses:
+        try:
+            async with client.stream(
+                "GET",
+                url.copy_with(host=address),
+                headers={"Host": url.netloc.decode("ascii")},
+                extensions={"sni_hostname": hostname},
+            ) as response:
+                location = response.headers.get("location")
+                if response.status_code in _REDIRECTS and location:
+                    return url.join(location)
+                if response.status_code != 200:
+                    raise PageError(f"Источник вернул HTTP {response.status_code}")
+                media_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
+                if media_type not in {"text/html", "application/xhtml+xml", "text/plain"}:
+                    raise PageError("Доступны только страницы HTML и обычный текст")
+                if response.headers.get("content-encoding", "identity").lower() != "identity":
+                    raise PageError("Источник вернул неподдерживаемое кодирование содержимого")
+                body = bytearray()
+                async for chunk in response.aiter_bytes(16_384):
+                    body.extend(chunk)
+                    if len(body) >= MAX_BYTES:
+                        break
+                return bytes(body[:MAX_BYTES]), media_type, response.encoding or "utf-8"
+        except httpx.ConnectError:
+            continue
+    raise PageError("Не удалось подключиться к источнику с проверкой сертификата")
+
+
+def _passages(blocks: list[str], query: str) -> list[str]:
+    words = set(_WORD.findall(query.casefold()))
+    chunks: list[str] = []
+    for block in blocks:
+        while len(block) > 650:
+            end = block.rfind(" ", 400, 651)
+            if end == -1:
+                end = 650
+            chunks.append(block[:end])
+            block = block[end:].lstrip()
+        if len(block) >= 35:
+            chunks.append(block)
+    chunks = list(dict.fromkeys(chunks))
+    ranked = sorted(
+        chunks, key=lambda text: -len(words.intersection(_WORD.findall(text.casefold())))
+    )
+    return ranked[:4]
+
+
+async def read_page(url: str, query: str, safety: WebSafetyPolicy = DEFAULT_WEB_SAFETY) -> WebPage:
+    if not safety.permits_url(url):
+        return WebPage(requested_url="", error=HIDDEN_SOURCE, filtered=True)
+    page = WebPage(requested_url=url)
+    try:
+        current = httpx.URL(url).copy_with(fragment=None)
+        async with (
+            asyncio.timeout(15),
+            httpx.AsyncClient(
+                trust_env=False,
+                follow_redirects=False,
+                timeout=5,
+                limits=httpx.Limits(max_keepalive_connections=0),
+                headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"},
+            ) as client,
+        ):
+            for _ in range(MAX_REDIRECTS + 1):
+                if not safety.permits_url(str(current)):
+                    page.filtered = True
+                    raise PageError(HIDDEN_SOURCE)
+                result = await _fetch(client, current)
+                if isinstance(result, httpx.URL):
+                    current = result
+                    continue
+                data, media_type, encoding = result
+                page.url = str(current)
+                break
+            else:
+                raise PageError("Слишком много перенаправлений")
+        text = data.decode(encoding, errors="replace")
+        if media_type == "text/plain":
+            blocks = [" ".join(line.split()) for line in text.splitlines()]
+        else:
+            parser = PageContent()
+            parser.feed(text)
+            parser.close()
+            page.title = safety.clean_text(parser.title) or None
+            page.published_at = safety.clean_text(parser.published_at or "") or None
+            if parser.title and page.title is None:
+                return WebPage(requested_url="", error=HIDDEN_SOURCE, filtered=True)
+            blocks = parser.blocks
+        clean_blocks = [safety.clean_text(block) for block in blocks]
+        page.filtered = clean_blocks != blocks
+        page.passages = _passages([block for block in clean_blocks if block], query)
+        if not page.passages:
+            if page.filtered:
+                return WebPage(requested_url="", error=HIDDEN_SOURCE, filtered=True)
+            page.error = "Не удалось извлечь читаемый текст"
+    except PageError as exc:
+        page.error = str(exc)
+    except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, UnicodeError, LookupError, ValueError):
+        page.error = "Не удалось прочитать источник"
+    return page

@@ -62,6 +62,10 @@ class Settings(BaseSettings):
     tool_max_output_chars: int = 20_000
     command_timeout_s: float = 120.0
     builtin_tools: bool = True
+    web_profile: Literal["protected", "adult"] = "protected"
+    web_allowed_domains: tuple[str, ...] = ()
+    web_blocked_domains: tuple[str, ...] = ()
+    web_hidden_terms: tuple[str, ...] = ()
 
     # Наблюдаемость: логи, трассировка, учёт токенов (этапы 0–4 плана).
     log_level: str = "INFO"
