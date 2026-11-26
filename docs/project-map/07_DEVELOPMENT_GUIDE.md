@@ -36,7 +36,7 @@ uv run ruff format .   # форматирование
 
 `/help`, `/models`, `/model <имя>`, `/default <имя>`, `/add_provider`,
 `/remove_provider <имя>`, `/check [имя]`, `/new`, `/logs [уровень]`,
-`/skill web-research <запрос>`, `/exit`.
+`/skill web-research <запрос>`, `/sandbox [<образ>|check|suggest]`, `/exit`.
 
 ## Конвенции и правила
 
@@ -77,6 +77,24 @@ uv run ruff format .   # форматирование
 - Файловый профиль: добавить `[models.<имя>]` в `models.toml`.
 - Пользовательская модель: команда `/add_provider` (интерактивный мастер с
   проверкой tool calling). Хранится в `.assistant/models.db`, ключи шифруются.
+
+## Песочница (Docker)
+
+Песочница выбирается настройкой `ASSISTANT_SANDBOX_BACKEND`:
+
+- `local` (по умолчанию) — `LocalSandbox`, команды на хосте;
+- `docker` — `DockerSandbox`, команды в изолированном контейнере
+  (`--network none`, не-root, read-only, лимиты ресурсов).
+
+Дополнительные настройки: `ASSISTANT_SANDBOX_IMAGE` (образ),
+`ASSISTANT_SANDBOX_DOCKER_USER/MEMORY/CPUS/PIDS_LIMIT`, `ASSISTANT_SANDBOX_NETWORK`
+(`none` — изоляция по умолчанию, `bridge` — сеть, если агенту нужно ставить
+зависимости). Требуется установленный Docker. Образ выбирает пользователь под
+стек проекта и должен содержать его инструментарий; по умолчанию
+(`python:3.12-slim`) есть только `python` и `sh`. В консоли команда `/sandbox`
+показывает/меняет образ (выбор сохраняется в `.assistant/sandbox.json`),
+`/sandbox check` проверяет его наличие, `/sandbox suggest` предлагает образ по
+структуре проекта (моделью).
 
 ## Как подменить реализацию
 

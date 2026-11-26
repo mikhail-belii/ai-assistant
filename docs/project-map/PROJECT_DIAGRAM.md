@@ -16,7 +16,7 @@ flowchart TB
         models["ModelRegistry<br/>профили моделей"]
         registry["ToolRegistry<br/>схемы, проверка, таймауты"]
         gate["ApprovalGate + Policy<br/>подтверждение опасных действий"]
-        sandbox["LocalSandbox<br/>команды оболочки"]
+        sandbox["LocalSandbox / DockerSandbox<br/>команды оболочки"]
         sessions["SessionStore<br/>история в SQLite"]
         runtime --> agent
         runtime --> sessions

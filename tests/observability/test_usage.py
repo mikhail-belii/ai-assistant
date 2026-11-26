@@ -27,9 +27,7 @@ class _Prompter:
     async def say(self, text: str) -> None:
         self.said.append(text)
 
-    async def ask(
-        self, question: str, *, secret: bool = False, default: str | None = None
-    ) -> str:
+    async def ask(self, question: str, *, secret: bool = False, default: str | None = None) -> str:
         return ""
 
 

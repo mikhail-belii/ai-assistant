@@ -25,13 +25,9 @@ class _BrokenExporter(SpanExporter):
 
 
 def _provider(exporter: SpanExporter, rate: float, always_owner: bool) -> TracerProvider:
-    provider = TracerProvider(
-        resource=Resource.create({SERVICE_NAME: "test"}), sampler=ALWAYS_ON
-    )
+    provider = TracerProvider(resource=Resource.create({SERVICE_NAME: "test"}), sampler=ALWAYS_ON)
     provider.add_span_processor(
-        AdaptiveSamplingProcessor(
-            exporter, sample_rate=rate, always_trace_owner=always_owner
-        )
+        AdaptiveSamplingProcessor(exporter, sample_rate=rate, always_trace_owner=always_owner)
     )
     return provider
 

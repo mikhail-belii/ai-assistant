@@ -90,9 +90,7 @@ class TestRememberToolPrecision:
 
 class TestChromaMemoryStorePrecision:
     @pytest.mark.asyncio
-    async def test_instruction_is_not_embedded_but_survives_roundtrip(
-        self, tmp_path: Path
-    ) -> None:
+    async def test_instruction_is_not_embedded_but_survives_roundtrip(self, tmp_path: Path) -> None:
         store = ChromaMemoryStore(data_dir=tmp_path, embedder=HashEmbedder())
         await store.remember(
             MemoryItem(

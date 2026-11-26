@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Protocol
 
 from pydantic import ValidationError
 
+from assistant.core.contracts import Message
 from assistant.core.models import (
     ModelProfile,
     ModelRegistry,
@@ -17,6 +20,7 @@ from assistant.core.models import (
     generate_secret_key,
 )
 from assistant.core.runtime import AgentRuntime
+from assistant.harness import DockerSandbox
 from assistant.interfaces.display import OutputCategory, OutputFilter, parse_switch
 from assistant.observability.usage import get_usage_store
 from assistant.skills.invocation import web_research_query
@@ -65,6 +69,7 @@ class CommandHandler:
             "/logs": (self._logs, "уровень видимости логов: /logs [debug/info/warning/error]"),
             "/usage": (self._usage, "учёт токенов за today/7d: /usage [today|7d]"),
             "/show": (self._show, "видимость системных выводов: /show [категория] [on|off]"),
+            "/sandbox": (self._sandbox, "песочница: образ Docker: /sandbox [образ|check|suggest]"),
         }
 
     @property
@@ -218,15 +223,116 @@ class CommandHandler:
         ]
         by_purpose = store.tokens_by_purpose_since(since)
         if by_purpose:
-            parts = ", ".join(
-                f"{name} {tokens}" for name, tokens in sorted(by_purpose.items())
-            )
+            parts = ", ".join(f"{name} {tokens}" for name, tokens in sorted(by_purpose.items()))
             lines.append(f"По назначению: {parts}")
         top = store.top_tasks_since(since)
         if top:
             tasks = ", ".join(f"{task_id} {tokens}" for task_id, tokens in top)
             lines.append(f"Задачи с наибольшим расходом токенов: {tasks}")
         await io.say("\n".join(lines))
+
+    async def _sandbox(self, argument: str, state: ChatState, io: Prompter) -> None:
+        if argument.startswith("check"):
+            await self._sandbox_check(argument.partition(" ")[2].strip(), io)
+            return
+        if argument == "suggest":
+            await self._sandbox_suggest(io)
+            return
+        sandbox = self._runtime.agent.sandbox
+        if isinstance(sandbox, DockerSandbox):
+            if not argument:
+                await io.say(f"Песочница: Docker. Образ: {sandbox.image}")
+                return
+            image = argument.strip()
+            if not _valid_image(image):
+                await io.say("Некорректное имя образа. Пример: python:3.12-slim")
+                return
+            sandbox.image = image
+            await io.say(
+                f"Образ песочницы: {image}. Действует до перезапуска; "
+                "для постоянного значения задайте ASSISTANT_SANDBOX_IMAGE в .env."
+            )
+            return
+        await io.say(
+            "Песочница: local (команды на хосте). Для Docker задайте "
+            "ASSISTANT_SANDBOX_BACKEND=docker в .env и перезапустите ассистента."
+        )
+
+    async def _sandbox_suggest(self, io: Prompter) -> None:
+        sandbox = self._runtime.agent.sandbox
+        if not isinstance(sandbox, DockerSandbox):
+            await io.say(
+                "Песочница local: образ не нужен. Задайте ASSISTANT_SANDBOX_BACKEND=docker."
+            )
+            return
+        await io.say("Определяю подходящий образ по структуре проекта…")
+        try:
+            resolved = self.registry.resolve()
+            response = await resolved.client.complete(
+                [
+                    Message.system(
+                        "Ты определяешь подходящий Docker-образ для проекта по его структуре."
+                    ),
+                    Message.user(
+                        f"{_project_fingerprint(sandbox.workdir)}\n\n"
+                        "Предложи официальный Docker-образ (формат: имя:тег) для запуска команд "
+                        "этого проекта в изолированной песочнице. Ответь одной строкой — только "
+                        "именем образа, без пояснений и оформления."
+                    ),
+                ],
+                [],
+                resolved.settings,
+            )
+        except Exception as e:
+            await io.say(f"Не удалось определить образ: {e}")
+            return
+        image = _extract_image(response.message.content)
+        if not image:
+            await io.say("Модель не вернула имя образа.")
+            return
+        sandbox.image = image
+        await io.say(f"Предложен образ: {image}. Проверьте: /sandbox check")
+
+    async def _sandbox_check(self, image: str, io: Prompter) -> None:
+        sandbox = self._runtime.agent.sandbox
+        target = image or (sandbox.image if isinstance(sandbox, DockerSandbox) else "")
+        if not target:
+            await io.say("Песочница local: образа нет. Задайте ASSISTANT_SANDBOX_BACKEND=docker.")
+            return
+        await io.say(f"Проверяю образ {target}…")
+        try:
+            inspect = await asyncio.create_subprocess_exec(
+                "docker",
+                "image",
+                "inspect",
+                target,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.DEVNULL,
+            )
+        except FileNotFoundError:
+            await io.say("Docker не найден в PATH.")
+            return
+        if await inspect.wait() == 0:
+            await io.say(f"✓ Образ {target} есть локально.")
+            return
+        try:
+            pull = await asyncio.create_subprocess_exec(
+                "docker",
+                "pull",
+                target,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+            )
+        except FileNotFoundError:
+            await io.say("Docker не найден в PATH.")
+            return
+        out, _ = await pull.communicate()
+        if pull.returncode == 0:
+            await io.say(f"✓ Образ {target} скачан.")
+            return
+        lines = out.decode("utf-8", errors="replace").strip().splitlines()
+        detail = lines[-1] if lines else ""
+        await io.say(f"✗ Не удалось получить образ {target}. {detail}".strip())
 
     async def _remove_provider(self, argument: str, state: ChatState, io: Prompter) -> None:
         name = argument or await io.ask("Какую модель удалить?")
@@ -331,6 +437,35 @@ def _check_window(value: str) -> str | None:
     if not value.isdigit() or int(value) < 1024:
         return "Нужно целое число не меньше 1024"
     return None
+
+
+def _valid_image(image: str) -> bool:
+    return bool(image) and not any(char.isspace() for char in image)
+
+
+def _project_fingerprint(workdir: Path) -> str:
+    lines = ["Корень проекта:"]
+    try:
+        entries = sorted(workdir.iterdir())
+    except OSError:
+        entries = []
+    for entry in entries:
+        lines.append(f"- {entry.name}{'/' if entry.is_dir() else ''}")
+    for name in ("pyproject.toml", "package.json", "go.mod", "Cargo.toml", "requirements.txt"):
+        path = workdir / name
+        if path.is_file():
+            content = path.read_text(encoding="utf-8", errors="replace")
+            head = "\n".join(content.splitlines()[:15])
+            lines.append(f"\n{name}:\n{head}")
+    return "\n".join(lines)
+
+
+def _extract_image(text: str) -> str:
+    for line in text.splitlines():
+        candidate = line.strip().strip("`").strip()
+        if candidate:
+            return candidate
+    return ""
 
 
 def _describe(info: ProfileInfo, current: str | None) -> str:

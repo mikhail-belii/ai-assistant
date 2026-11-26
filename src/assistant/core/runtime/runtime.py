@@ -181,9 +181,7 @@ class AgentRuntime:
         ):
             await self._emit(
                 job,
-                TaskQueued(
-                    task_id=task.id, source=task.source, position=job.queued_position
-                ),
+                TaskQueued(task_id=task.id, source=task.source, position=job.queued_position),
             )
         self._wake.set()
         return job.handle

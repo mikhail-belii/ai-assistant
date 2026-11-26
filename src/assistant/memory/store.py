@@ -17,6 +17,7 @@ from assistant.memory.embedder import Embedder
 
 logger = logging.getLogger(__name__)
 
+
 def select_recall_items(
     items: Sequence[MemoryItem],
     *,
@@ -267,9 +268,7 @@ class ChromaMemoryStore:
                 scored.append((score, index, item))
 
         scored.sort(key=lambda entry: (-entry[0], entry[1]))
-        candidates = [
-            item.model_copy(update={"score": score}) for score, _, item in scored
-        ]
+        candidates = [item.model_copy(update={"score": score}) for score, _, item in scored]
         return select_recall_items(
             candidates,
             limit=limit,

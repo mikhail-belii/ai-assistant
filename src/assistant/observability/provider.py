@@ -59,13 +59,15 @@ class Observability:
             logger.info("Трассировка отключена (ASSISTANT_TRACING_ENABLED=false)")
             return
 
-        resource = Resource.create({
-            SERVICE_NAME: "ai-assistant",
-            SERVICE_VERSION: config.service_version,
-            "assistant.project": config.project_name,
-            # Имя проекта, которое Phoenix читает из resource attributes.
-            "openinference.project.name": config.project_name,
-        })
+        resource = Resource.create(
+            {
+                SERVICE_NAME: "ai-assistant",
+                SERVICE_VERSION: config.service_version,
+                "assistant.project": config.project_name,
+                # Имя проекта, которое Phoenix читает из resource attributes.
+                "openinference.project.name": config.project_name,
+            }
+        )
         exporter = ResilientSpanExporter(span_exporter or self._build_span_exporter(config))
         self._provider = TracerProvider(resource=resource, sampler=ALWAYS_ON)
         if config.sample_rate >= 1.0:

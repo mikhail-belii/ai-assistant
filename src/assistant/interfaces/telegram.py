@@ -133,10 +133,14 @@ class TelegramInterface:
         key = uuid4().hex
         future = asyncio.get_running_loop().create_future()
         self._pending[key] = chat_id, future
-        keyboard = InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="Разрешить", callback_data=f"approval:{key}:yes"),
-            InlineKeyboardButton(text="Отклонить", callback_data=f"approval:{key}:no"),
-        ]])
+        keyboard = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(text="Разрешить", callback_data=f"approval:{key}:yes"),
+                    InlineKeyboardButton(text="Отклонить", callback_data=f"approval:{key}:no"),
+                ]
+            ]
+        )
         message = None
         try:
             details = json.dumps(call.arguments, ensure_ascii=False, indent=2)

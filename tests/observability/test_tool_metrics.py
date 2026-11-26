@@ -55,6 +55,4 @@ def test_tool_calls_counter_tracks_name_and_result(monkeypatch: pytest.MonkeyPat
         ("run_command", "success"): 2.0,
         ("read_file", "error"): 1.0,
     }
-    assert all(
-        keys == {"assistant.tool.name", "assistant.tool.status"} for keys in attribute_keys
-    )
+    assert all(keys == {"assistant.tool.name", "assistant.tool.status"} for keys in attribute_keys)

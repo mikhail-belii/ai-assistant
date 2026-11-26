@@ -119,6 +119,10 @@ class Agent:
     def context(self) -> ContextManager:
         return self._context
 
+    @property
+    def sandbox(self) -> Sandbox | None:
+        return self._sandbox
+
     async def run(
         self,
         task: Task,

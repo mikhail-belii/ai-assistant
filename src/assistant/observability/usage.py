@@ -73,9 +73,7 @@ class UsageStore:
         with self._connect() as connection:
             connection.execute(self._create_sql("usage_events"))
             self._migrate_legacy_cost_columns(connection)
-            connection.execute(
-                "CREATE INDEX IF NOT EXISTS usage_events_at ON usage_events(at)"
-            )
+            connection.execute("CREATE INDEX IF NOT EXISTS usage_events_at ON usage_events(at)")
 
     @staticmethod
     def _create_sql(table: str) -> str:

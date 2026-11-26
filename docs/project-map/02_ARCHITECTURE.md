@@ -47,6 +47,7 @@ pydantic-моделей внутри `contracts/`), что позволяет п
   решение allow/deny/ask по уровню риска и спискам разрешённых/запрещённых
   инструментов.
 - **LocalSandbox** (`harness/sandbox.py`) — выполнение команд оболочки в workdir.
+- **DockerSandbox** (`harness/docker_sandbox.py`) — выполнение команд в изолированном контейнере (опционально, `ASSISTANT_SANDBOX_BACKEND=docker`).
 - **SqliteSessionStore** (`harness/sessions.py`) — история диалогов.
 - **JsonlTracer** (`harness/tracing.py`) — запись событий в JSONL.
 - **ChromaMemoryStore** (`memory/store.py`) — векторная память; **OpenAICompatibleEmbedder**
@@ -70,7 +71,7 @@ flowchart TB
         MR["ModelRegistry<br/>профили моделей"]
         TR["ToolRegistry<br/>схемы, проверка, таймауты"]
         GATE["ApprovalGate + PolicySet"]
-        SB["LocalSandbox"]
+        SB["LocalSandbox / DockerSandbox"]
         SS["SqliteSessionStore"]
     end
 
