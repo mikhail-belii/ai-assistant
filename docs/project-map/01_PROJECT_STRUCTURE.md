@@ -51,10 +51,12 @@ src/assistant/
 │       └── registry.py   # ToolRegistry, StaticToolProvider
 │
 ├── harness/              # «обвязка»: политики, подтверждения, песочница, хранилища, трейсинг
-│   ├── __init__.py       # → ApprovalGate, AutoApprove, AutoDeny, Policy, PolicySet, LocalSandbox, SessionStore, JsonlTracer, ...
+│   ├── __init__.py       # → ApprovalGate, AutoApprove, AutoDeny, DockerSandbox, Policy, PolicySet, LocalSandbox, SessionStore, JsonlTracer, ...
 │   ├── approvals.py      # ApprovalGate, AutoApprove, AutoDeny, Verdict
 │   ├── policy.py         # Policy, PolicySet
 │   ├── sandbox.py        # LocalSandbox — команды оболочки
+│   ├── docker_sandbox.py # DockerSandbox — изолированные команды в контейнере
+│   ├── sandbox_settings.py # персистентность выбранного образа песочницы
 │   ├── sessions.py       # SqliteSessionStore, InMemorySessionStore
 │   └── tracing.py        # JsonlTracer, read_trace, EventBroadcaster
 │

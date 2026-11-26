@@ -51,5 +51,8 @@ ignore = ["RUF001", "RUF002", "RUF003"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
-markers = ["llm: тесты с настоящей моделью, в CI не запускаются"]
-addopts = "-m 'not llm'"
+markers = [
+    "llm: тесты с настоящей моделью, в CI не запускаются",
+    "docker: тесты с реальным Docker, в CI не запускаются",
+]
+addopts = "-m 'not llm and not docker'"

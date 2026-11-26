@@ -73,6 +73,8 @@
 | `approvals.py` | `ApprovalGate`, `AutoApprove`, `AutoDeny`, `Verdict` | `evaluate()` → allow/deny/ask; `ask()` → owner/autonomous handler |
 | `policy.py` | `Policy`, `PolicySet` | `approval_required_from` (по умолчанию DANGEROUS), `allowed_tools`, `denied_tools` |
 | `sandbox.py` | `LocalSandbox` | `run()` через `asyncio.create_subprocess_shell`, таймаут, kill tree, обрезка |
+| `docker_sandbox.py` | `DockerSandbox` | `run()` через `docker run` в изолированном контейнере (`--network none`, не-root, read-only, лимиты), таймаут, kill, обрезка |
+| `sandbox_settings.py` | `load_image`, `save_image` | персистентность выбранного образа песочницы в `.assistant/sandbox.json` |
 | `sessions.py` | `SqliteSessionStore`, `InMemorySessionStore` | история сообщений |
 | `tracing.py` | `JsonlTracer`, `read_trace`, `EventBroadcaster` | JSONL-трейсы, чтение трейсов, рассылка событий |
 
@@ -93,7 +95,7 @@
 | Файл | Сущность | Ответственность |
 |---|---|---|
 | `cli.py` | `run_cli`, `console_loop`, `show`, `ConsolePrompter`, `ConsoleApprovalHandler`, `main` | консоль; при наличии Telegram-токена запускает и бота |
-| `commands.py` | `CommandHandler`, `ChatState`, `Prompter` | команды `/help /models /model /default /add_provider /remove_provider /check /new /skill /logs` |
+| `commands.py` | `CommandHandler`, `ChatState`, `Prompter` | команды `/help /models /model /default /add_provider /remove_provider /check /new /skill /logs /sandbox` |
 | `telegram.py` | `TelegramInterface`, `TelegramPrompter`, `send_text` | бот: обработка сообщений, inline-подтверждения (`approval:` callbacks) |
 | `telegram_smoke.py` | `run`, `main` | проверочный бот (отвечает на `/start`) |
 

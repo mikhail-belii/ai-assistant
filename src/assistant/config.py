@@ -65,6 +65,13 @@ class Settings(BaseSettings):
     tool_timeout_s: float = 300.0
     tool_max_output_chars: int = 20_000
     command_timeout_s: float = 120.0
+    sandbox_backend: Literal["local", "docker"] = "local"
+    sandbox_image: str = "python:3.12-slim"
+    sandbox_docker_user: str = "1000:1000"
+    sandbox_docker_memory: str = "512m"
+    sandbox_docker_cpus: str = "1.0"
+    sandbox_docker_pids_limit: int = 128
+    sandbox_docker_network: str = "none"
     builtin_tools: bool = True
     web_profile: Literal["protected", "adult"] = "protected"
     web_allowed_domains: tuple[str, ...] = ()

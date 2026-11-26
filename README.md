@@ -92,6 +92,7 @@ uv run assistant
 | `/check [имя]` | проверить модель |
 | `/new` | очистить историю чата |
 | `/logs [уровень]` | показать или изменить уровень логирования (`debug`, `info`, `warning`, `error`, `critical`) |
+| `/sandbox [<образ>\|check\|suggest]` | показать/сменить/проверить образ Docker-песочницы или предложить его по проекту |
 | `/skill web-research <запрос>` | начать поиск и проверку по открытым источникам |
 | `/exit` | выход |
 
@@ -216,8 +217,30 @@ max_output_tokens = 8192
 | `ASSISTANT_BUILTIN_TOOLS` | `true` | встроенные инструменты, включая `web_search` и `web_read` |
 | `ASSISTANT_LLM_TIMEOUT_S` | `120` | таймаут запроса к модели |
 | `ASSISTANT_LLM_MAX_RETRIES` | `2` | повторы запроса при сетевых ошибках |
+| `ASSISTANT_SANDBOX_BACKEND` | `local` | `local` — команды на хосте, `docker` — изолированный контейнер |
+| `ASSISTANT_SANDBOX_IMAGE` | `python:3.12-slim` | образ Docker-песочницы (должен содержать инструменты проекта) |
+| `ASSISTANT_SANDBOX_NETWORK` | `none` | сеть контейнера: `none` — изоляция, `bridge` — агент может ставить зависимости |
 
 Файлы `.env` и `.assistant/` в git не попадают.
+
+## Песочница
+
+По умолчанию команды (`run_command`) выполняются на хосте. Для изоляции включите
+Docker-песочницу:
+
+```dotenv
+ASSISTANT_SANDBOX_BACKEND=docker
+ASSISTANT_SANDBOX_IMAGE=python:3.12-slim
+```
+
+Команды выполняются в контейнере: `--network none`, не-root, read-only корень и
+лимиты ресурсов; на хосте монтируется только рабочая папка. Сеть выключена по
+умолчанию; `ASSISTANT_SANDBOX_NETWORK=bridge` включает её, если агенту нужно
+ставить зависимости. Образ должен содержать инструменты вашего проекта (для
+Python — `python`, для Node — `node` и т.д.); в образе по умолчанию есть только
+`python` и `sh`. Команда `/sandbox` в консоли показывает и меняет образ (выбор
+сохраняется в `.assistant/sandbox.json`), `/sandbox check` проверяет его наличие,
+а `/sandbox suggest` предлагает подходящий образ по структуре проекта.
 
 ## Долговременная память
 

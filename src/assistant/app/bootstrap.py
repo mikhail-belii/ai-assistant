@@ -26,6 +26,7 @@ from assistant.core.contracts import (
     EventSink,
     LLMClient,
     MemoryStore,
+    Sandbox,
     SessionStore,
     SkillCatalog,
     Task,
@@ -46,11 +47,13 @@ from assistant.core.runtime import AgentRuntime
 from assistant.core.tools import StaticToolProvider, ToolRegistry
 from assistant.harness import (
     ApprovalGate,
+    DockerSandbox,
     JsonlTracer,
     LocalSandbox,
     PolicySet,
     SqliteSessionStore,
 )
+from assistant.harness.sandbox_settings import load_image
 from assistant.skills import DirectorySkillCatalog
 from assistant.skills.invocation import web_research_query
 from assistant.tools_builtin import (
@@ -198,7 +201,7 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
             owner_handler=plugins.owner_approval,
             autonomous_handler=plugins.autonomous_approval,
         ),
-        sandbox=LocalSandbox(workdir, default_timeout_s=settings.command_timeout_s),
+        sandbox=build_sandbox(settings, workdir, data_dir),
         context=build_context(settings, plugins, catalog),
         models=models,
         summarize=settings.context_summarize,
@@ -218,6 +221,24 @@ def _explicit_web_search(task: Task) -> ToolCall | None:
     if query is None:
         return None
     return ToolCall(id=f"call_{uuid4().hex}", name=WebSearchTool.name, arguments={"query": query})
+
+
+def build_sandbox(settings: Settings, workdir: Path, data_dir: Path) -> Sandbox:
+    if settings.sandbox_backend == "docker":
+        settings_path = data_dir / "sandbox.json"
+        image = load_image(settings_path) or settings.sandbox_image
+        return DockerSandbox(
+            workdir=workdir,
+            image=image,
+            default_timeout_s=settings.command_timeout_s,
+            user=settings.sandbox_docker_user,
+            memory=settings.sandbox_docker_memory,
+            cpus=settings.sandbox_docker_cpus,
+            pids_limit=settings.sandbox_docker_pids_limit,
+            network=settings.sandbox_docker_network,
+            settings_path=settings_path,
+        )
+    return LocalSandbox(workdir, default_timeout_s=settings.command_timeout_s)
 
 
 def build_model_registry(settings: Settings, llm: LLMClient | None = None) -> ModelRegistry:

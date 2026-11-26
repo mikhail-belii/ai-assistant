@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -5,7 +6,7 @@ import pytest
 
 from assistant.app import Plugins, build_runtime
 from assistant.config import Settings
-from assistant.core.contracts import GenerationSettings, LLMResponse, Message, ToolSpec
+from assistant.core.contracts import GenerationSettings, LLMClient, LLMResponse, Message, ToolSpec
 from assistant.core.models import (
     ModelProfile,
     ModelRegistry,
@@ -14,7 +15,8 @@ from assistant.core.models import (
     generate_secret_key,
 )
 from assistant.core.runtime import AgentRuntime
-from assistant.harness import InMemorySessionStore
+from assistant.harness import DockerSandbox, InMemorySessionStore
+from assistant.harness.sandbox_settings import load_image
 from assistant.interfaces import ChatState, CommandHandler
 from assistant.testing import call, reply_text, reply_tool_calls
 
@@ -71,6 +73,25 @@ async def make(
     )
     runtime = await build_runtime(
         Settings.load(None, workdir=tmp_path),
+        Plugins(models=registry, session_store=InMemorySessionStore()),
+    )
+    return runtime, CommandHandler(runtime)
+
+
+async def make_docker(
+    tmp_path: Path, llm: LLMClient | None = None
+) -> tuple[AgentRuntime, CommandHandler]:
+    secrets = SecretBox(generate_secret_key())
+    client = llm or ToolCallingLLM()
+    registry = ModelRegistry(
+        [file_profile("local")],
+        file_default="local",
+        store=SqliteProfileStore(tmp_path / "models.db", secrets),
+        client_factory=lambda profile, key: client,
+        environ={},
+    )
+    runtime = await build_runtime(
+        Settings.load(None, workdir=tmp_path, sandbox_backend="docker"),
         Plugins(models=registry, session_store=InMemorySessionStore()),
     )
     return runtime, CommandHandler(runtime)
@@ -242,3 +263,86 @@ async def test_logs_invalid_level(tmp_path: Path, state: ChatState) -> None:
 
     assert "Неизвестный уровень 'foobar" in io.output
     assert "debug" in io.output
+
+
+async def test_sandbox_shows_local(tmp_path: Path, state: ChatState) -> None:
+    _, commands = await make(tmp_path)
+    io = ScriptedPrompter()
+
+    await commands.handle("/sandbox", state, io)
+
+    assert "local" in io.output
+
+
+async def test_sandbox_set_image(tmp_path: Path, state: ChatState) -> None:
+    runtime, commands = await make_docker(tmp_path)
+    io = ScriptedPrompter()
+
+    await commands.handle("/sandbox python:3.10-slim", state, io)
+
+    assert "python:3.10-slim" in io.output
+    sandbox = runtime.agent.sandbox
+    assert isinstance(sandbox, DockerSandbox)
+    assert sandbox.image == "python:3.10-slim"
+
+
+async def test_sandbox_check_local_image(
+    tmp_path: Path, state: ChatState, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, commands = await make_docker(tmp_path)
+
+    class _Inspect:
+        async def wait(self) -> int:
+            return 0
+
+    async def fake_exec(*args: object, **kwargs: object) -> _Inspect:
+        return _Inspect()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    io = ScriptedPrompter()
+
+    await commands.handle("/sandbox check python:3.12-slim", state, io)
+
+    assert "есть локально" in io.output
+
+
+class _ImageLLM:
+    async def complete(
+        self,
+        messages: Sequence[Message],
+        tools: Sequence[ToolSpec],
+        settings: GenerationSettings,
+    ) -> LLMResponse:
+        return reply_text("python:3.11-slim")
+
+
+async def test_sandbox_suggest_sets_image(tmp_path: Path, state: ChatState) -> None:
+    runtime, commands = await make_docker(tmp_path, _ImageLLM())
+    io = ScriptedPrompter()
+
+    await commands.handle("/sandbox suggest", state, io)
+
+    assert "python:3.11-slim" in io.output
+    sandbox = runtime.agent.sandbox
+    assert isinstance(sandbox, DockerSandbox)
+    assert sandbox.image == "python:3.11-slim"
+
+
+async def test_sandbox_set_image_persists(tmp_path: Path, state: ChatState) -> None:
+    _, commands = await make_docker(tmp_path)
+    io = ScriptedPrompter()
+
+    await commands.handle("/sandbox node:22", state, io)
+
+    assert load_image(tmp_path / ".assistant" / "sandbox.json") == "node:22"
+
+
+async def test_sandbox_persisted_image_loaded_on_build(tmp_path: Path, state: ChatState) -> None:
+    _, commands = await make_docker(tmp_path)
+    await commands.handle("/sandbox node:22", state, ScriptedPrompter())
+
+    runtime2, _ = await make_docker(tmp_path)
+    sandbox = runtime2.agent.sandbox
+
+    assert isinstance(sandbox, DockerSandbox)
+    assert sandbox.image == "node:22"

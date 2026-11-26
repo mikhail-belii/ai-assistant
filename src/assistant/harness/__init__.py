@@ -1,4 +1,5 @@
 from assistant.harness.approvals import ApprovalGate, AutoApprove, AutoDeny, Verdict
+from assistant.harness.docker_sandbox import DockerSandbox
 from assistant.harness.policy import Policy, PolicySet
 from assistant.harness.sandbox import LocalSandbox
 from assistant.harness.sessions import InMemorySessionStore, SqliteSessionStore
@@ -8,6 +9,7 @@ __all__ = [
     "ApprovalGate",
     "AutoApprove",
     "AutoDeny",
+    "DockerSandbox",
     "EventBroadcaster",
     "InMemorySessionStore",
     "JsonlTracer",

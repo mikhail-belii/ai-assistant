@@ -84,6 +84,7 @@
 ├── sessions.db           # история чатов (SQLite)
 ├── models.db             # добавленные модели + зашифрованные ключи (SQLite)
 ├── chroma_memory/        # векторы, тексты и метаданные памяти (ChromaDB)
+├── sandbox.json          # выбранный образ Docker-песочницы
 └── traces/<task_id>.jsonl# трейсы запусков
 ```
 
