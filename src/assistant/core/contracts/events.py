@@ -51,6 +51,8 @@ class ContextCompacted(_Event):
     method: Literal["summary", "truncate"] | None = None
     summarized_messages: int = 0
     usage: Usage = Field(default_factory=Usage)
+    # Модель суммаризации для корректной оценки стоимости (по умолчанию — агент).
+    model: str = ""
 
 
 class LLMResponded(_Event):
@@ -61,6 +63,8 @@ class LLMResponded(_Event):
     content: str
     tool_calls: list[ToolCall]
     reasoning: str | None = None
+    # Добавлено с дефолтом для обратной совместимости контрактов.
+    duration_ms: int = 0
 
 
 class ToolCallStarted(_Event):

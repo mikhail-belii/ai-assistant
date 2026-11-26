@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import getpass
 import json
-import logging
 from pathlib import Path
 
 from aiogram import Bot
@@ -27,6 +26,7 @@ from assistant.core.contracts import (
 from assistant.core.runtime import AgentRuntime
 from assistant.interfaces.commands import ChatState, CommandHandler
 from assistant.interfaces.telegram import TelegramInterface
+from assistant.observability import configure_logging, set_interface
 
 CLI_SESSION_ID = "console"
 YES = {"y", "yes", "д", "да"}
@@ -93,6 +93,7 @@ def show(event: AgentEvent) -> None:
 
 async def run_cli(env_file: Path = Path(".env")) -> None:
     settings = Settings.load(env_file)
+    set_interface("cli")
     console_approval = ConsoleApprovalHandler()
     secret = settings.telegram_bot_token
     token = secret.get_secret_value().strip() if secret is not None else ""
@@ -142,7 +143,7 @@ async def console_loop(runtime: AgentRuntime) -> None:
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    configure_logging(Settings.load())
     try:
         asyncio.run(run_cli())
     except (KeyboardInterrupt, EOFError):

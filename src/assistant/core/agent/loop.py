@@ -7,6 +7,10 @@ import time
 from collections.abc import AsyncGenerator, Sequence
 from pathlib import Path
 
+from opentelemetry import trace
+from opentelemetry.trace import Status, StatusCode
+from opentelemetry.util.types import AttributeValue
+
 from assistant.core.agent.control import RunCancelledError, RunControl
 from assistant.core.context import ContextManager, LLMSummarizer, raw_text_tokens
 from assistant.core.contracts import (
@@ -18,6 +22,7 @@ from assistant.core.contracts import (
     GenerationSettings,
     LLMClient,
     LLMResponded,
+    LLMResponse,
     MemoryStore,
     Message,
     RunFailed,
@@ -36,6 +41,12 @@ from assistant.core.contracts import (
 from assistant.core.models import ModelResolver, ResolvedModel
 from assistant.core.tools import ToolRegistry
 from assistant.harness.approvals import ApprovalGate
+from assistant.observability.attributes import (
+    llm_span_attributes,
+    provider_from_base_url,
+    usage_attributes,
+)
+from assistant.observability.context import bind_task_context, update_task_context
 
 logger = logging.getLogger(__name__)
 
@@ -90,179 +101,352 @@ class Agent:
         control: RunControl | None = None,
     ) -> AsyncGenerator[AgentEvent]:
         control = control or RunControl()
-        try:
-            model = self._resolve_model(task)
-        except Exception as e:
-            yield RunStarted(task_id=task.id, text=task.text, model=task.model or "")
-            yield RunFailed(task_id=task.id, error=str(e), steps=0, usage=Usage())
-            return
+        tracer = trace.get_tracer(__name__)
+        with bind_task_context(
+            task_id=task.id,
+            session_id=task.session_id,
+            source=task.source,
+            interface=task.interface,
+        ):
+            run_span = tracer.start_span(
+                "assistant.run",
+                attributes={
+                    "assistant.task.id": task.id,
+                    "assistant.session.id": task.session_id,
+                },
+            )
+            try:
+                try:
+                    with trace.use_span(run_span, end_on_exit=False):
+                        model = self._resolve_model(task)
+                        update_task_context(
+                            model=model.settings.model, model_profile=model.name
+                        )
+                        logger.info(
+                            "Выбрана модель %s (профиль %s)", model.settings.model, model.name
+                        )
+                except Exception as e:
+                    run_span.set_status(Status(StatusCode.ERROR, type(e).__name__))
+                    yield RunStarted(task_id=task.id, text=task.text, model=task.model or "")
+                    yield RunFailed(task_id=task.id, error=str(e), steps=0, usage=Usage())
+                    return
 
-        system_prompt = await self._context.build_system_prompt(self._system_prompt, task)
-        yield RunStarted(
-            task_id=task.id, text=task.text, system_prompt=system_prompt, model=model.name
-        )
+                with (
+                    trace.use_span(run_span, end_on_exit=False),
+                    tracer.start_as_current_span("assistant.context.build"),
+                ):
+                    system_prompt = await self._context.build_system_prompt(
+                        self._system_prompt, task
+                    )
+                yield RunStarted(
+                    task_id=task.id, text=task.text, system_prompt=system_prompt, model=model.name
+                )
 
-        user_message = Message.user(task.text)
-        messages = [Message.system(system_prompt), *history, user_message]
-        history_end = 1 + len(history)
-        new_messages = [user_message]
-        ctx = ToolContext(
-            task=task, workdir=self._workdir, sandbox=self._sandbox, memory_store=self._memory_store
-        )
-        specs = self._tools.specs()
-        overhead = raw_text_tokens(json.dumps([s.model_dump() for s in specs], ensure_ascii=False))
-        summary_state = self._context.initial_state(task.session_id, history)
-        summarizer = self._make_summarizer(model) if self._summarize else None
-        usage = Usage()
-        step = 0
+                user_message = Message.user(task.text)
+                messages = [Message.system(system_prompt), *history, user_message]
+                history_end = 1 + len(history)
+                new_messages = [user_message]
+                ctx = ToolContext(
+                    task=task,
+                    workdir=self._workdir,
+                    sandbox=self._sandbox,
+                    memory_store=self._memory_store,
+                )
+                specs = self._tools.specs()
+                overhead = raw_text_tokens(
+                    json.dumps([s.model_dump() for s in specs], ensure_ascii=False)
+                )
+                summary_state = self._context.initial_state(task.session_id, history)
+                summarizer = self._make_summarizer(model) if self._summarize else None
+                usage = Usage()
+                step = 0
+                provider = provider_from_base_url(model.base_url)
+                update_task_context(provider=provider)
 
-        try:
-            while True:
-                control.raise_if_cancelled()
-                stop = self._budget_exceeded(task, step, usage)
-                if stop is not None:
+                try:
+                    while True:
+                        control.raise_if_cancelled()
+                        stop = self._budget_exceeded(task, step, usage)
+                        if stop is not None:
+                            yield RunFinished(
+                                task_id=task.id,
+                                answer="",
+                                stop_reason=stop,
+                                steps=step,
+                                usage=usage,
+                                new_messages=repair_history(new_messages),
+                            )
+                            return
+
+                        step += 1
+                        update_task_context(step=step)
+                        with trace.use_span(run_span, end_on_exit=False):
+                            step_span = tracer.start_span(
+                                "assistant.step", attributes={"assistant.step": step}
+                            )
+                        try:
+                            with (
+                                trace.use_span(run_span, end_on_exit=False),
+                                trace.use_span(step_span, end_on_exit=False),
+                            ):
+                                with tracer.start_as_current_span(
+                                    "assistant.context.prepare"
+                                ) as prepare_span:
+                                    prepared = await control.guard(
+                                        self._context.prepare(
+                                            messages,
+                                            history_end,
+                                            limits=model.limits,
+                                            model=model.name,
+                                            overhead=overhead,
+                                            state=summary_state,
+                                            summarizer=summarizer,
+                                        )
+                                    )
+                                    prepare_span.set_attribute(
+                                        "assistant.context.tokens_before", prepared.tokens_before
+                                    )
+                                    prepare_span.set_attribute(
+                                        "assistant.context.tokens_after", prepared.tokens_after
+                                    )
+                                    prepare_span.set_attribute(
+                                        "assistant.context.dropped_messages",
+                                        prepared.dropped_messages,
+                                    )
+                                    prepare_span.set_attribute(
+                                        "assistant.context.compacted_results",
+                                        prepared.compacted_results,
+                                    )
+                                    if prepared.method:
+                                        prepare_span.set_attribute(
+                                            "assistant.context.method", prepared.method
+                                        )
+                            usage = usage + prepared.summary_usage
+                            if prepared.changed:
+                                yield ContextCompacted(
+                                    task_id=task.id,
+                                    step=step,
+                                    tokens_before=prepared.tokens_before,
+                                    tokens_after=prepared.tokens_after,
+                                    compacted_results=prepared.compacted_results,
+                                    dropped_messages=prepared.dropped_messages,
+                                    method=prepared.method,
+                                    summarized_messages=prepared.summarized_messages,
+                                    usage=prepared.summary_usage,
+                                    model=prepared.summary_model,
+                                )
+
+                            llm_attrs: dict[str, AttributeValue] = llm_span_attributes(
+                                model=model.settings.model,
+                                provider=provider,
+                                model_profile=model.name,
+                            )
+                            response: LLMResponse | None = None
+                            llm_error: Exception | None = None
+                            llm_duration_ms = 0
+                            with (
+                                trace.use_span(run_span, end_on_exit=False),
+                                trace.use_span(step_span, end_on_exit=False),
+                                tracer.start_as_current_span(
+                                    "llm.generate", attributes=llm_attrs
+                                ) as llm_span,
+                            ):
+                                llm_started = time.perf_counter()
+                                try:
+                                    response = await control.guard(
+                                        model.client.complete(
+                                            prepared.messages, specs, model.settings
+                                        )
+                                    )
+                                except RunCancelledError:
+                                    raise
+                                except Exception as e:
+                                    llm_error = e
+                                    trace.get_current_span().set_status(
+                                        Status(StatusCode.ERROR, type(e).__name__)
+                                    )
+                                    run_span.set_status(Status(StatusCode.ERROR, type(e).__name__))
+                                    logger.warning(
+                                        "LLM-запрос завершился ошибкой: %s", type(e).__name__
+                                    )
+                                else:
+                                    llm_duration_ms = int(
+                                        (time.perf_counter() - llm_started) * 1000
+                                    )
+                                    assert response is not None
+                                    llm_span.set_attributes(usage_attributes(response.usage))
+                                    llm_span.set_attribute(
+                                        "assistant.llm.duration_ms", llm_duration_ms
+                                    )
+
+                            if llm_error is not None:
+                                yield RunFailed(
+                                    task_id=task.id,
+                                    error=f"{type(llm_error).__name__}: {llm_error}",
+                                    steps=step,
+                                    usage=usage,
+                                    new_messages=repair_history(new_messages),
+                                )
+                                return
+                            assert response is not None
+                            usage = usage + response.usage
+                            self._context.counter.calibrate(
+                                model.name, prepared.raw_tokens, response.usage.input_tokens
+                            )
+                            reply = response.message
+                            messages.append(reply)
+                            new_messages.append(reply)
+                            yield LLMResponded(
+                                task_id=task.id,
+                                step=step,
+                                model=response.model,
+                                usage=response.usage,
+                                content=reply.content,
+                                tool_calls=reply.tool_calls,
+                                reasoning=response.reasoning,
+                                duration_ms=llm_duration_ms,
+                            )
+
+                            if not reply.tool_calls:
+                                yield RunFinished(
+                                    task_id=task.id,
+                                    answer=reply.content,
+                                    stop_reason="completed",
+                                    steps=step,
+                                    usage=usage,
+                                    new_messages=new_messages,
+                                )
+                                return
+
+                            for call in reply.tool_calls:
+                                yield ToolCallStarted(task_id=task.id, step=step, call=call)
+
+                            refused: dict[int, ToolResult] = {}
+                            risks: dict[str, str] = {}
+                            for index, call in enumerate(reply.tool_calls):
+                                tool = self._tools.get(call.name)
+                                risk = tool.risk if tool is not None else None
+                                if risk is not None:
+                                    risks[call.name] = str(risk)
+                                with (
+                                    trace.use_span(run_span, end_on_exit=False),
+                                    trace.use_span(step_span, end_on_exit=False),
+                                ):
+                                    approval_span = tracer.start_span(
+                                        "assistant.approval",
+                                        attributes={
+                                            "assistant.tool.name": call.name,
+                                            "assistant.tool.risk": str(risk) if risk else "none",
+                                        },
+                                    )
+                                    with trace.use_span(approval_span, end_on_exit=False):
+                                        verdict = self._gate.evaluate(task, call, risk)
+                                    approval_span.set_attribute(
+                                        "assistant.approval.decided_by", "policy"
+                                    )
+                                    approval_span.set_attribute(
+                                        "assistant.approval.approved", verdict.kind == "allow"
+                                    )
+                                    approval_span.end()
+
+                                if verdict.kind == "deny":
+                                    refused[index] = ToolResult.error(
+                                        f"Действие запрещено: {verdict.reason}."
+                                    )
+                                    logger.info("Подтверждение отклонено политикой: %s", call.name)
+                                    yield ApprovalResolved(
+                                        task_id=task.id,
+                                        step=step,
+                                        call=call,
+                                        approved=False,
+                                        reason=verdict.reason,
+                                        decided_by="policy",
+                                    )
+                                elif verdict.kind == "ask" and risk is not None:
+                                    yield ApprovalRequested(
+                                        task_id=task.id, step=step, call=call, risk=risk
+                                    )
+                                    with (
+                                        trace.use_span(run_span, end_on_exit=False),
+                                        trace.use_span(step_span, end_on_exit=False),
+                                    ):
+                                        ask_span = tracer.start_span(
+                                            "assistant.approval",
+                                            attributes={
+                                                "assistant.tool.name": call.name,
+                                                "assistant.tool.risk": str(risk),
+                                            },
+                                        )
+                                        with trace.use_span(ask_span, end_on_exit=False):
+                                            decision = await control.guard(
+                                                self._gate.ask(task, call, risk)
+                                            )
+                                        ask_span.set_attribute(
+                                            "assistant.approval.approved", decision.approved
+                                        )
+                                        ask_span.set_attribute(
+                                            "assistant.approval.decided_by", "handler"
+                                        )
+                                        ask_span.end()
+                                    if not decision.approved:
+                                        logger.info(
+                                            "Подтверждение отклонено владельцем: %s", call.name
+                                        )
+                                        refused[index] = ToolResult.error(
+                                            _denial_text(decision.reason)
+                                        )
+                                    yield ApprovalResolved(
+                                        task_id=task.id,
+                                        step=step,
+                                        call=call,
+                                        approved=decision.approved,
+                                        reason=decision.reason,
+                                        decided_by="handler",
+                                    )
+
+                            with (
+                                trace.use_span(run_span, end_on_exit=False),
+                                trace.use_span(step_span, end_on_exit=False),
+                            ):
+                                outcomes = await control.guard(
+                                    asyncio.gather(
+                                        *(
+                                            self._execute(
+                                                call, ctx, refused.get(i), risks.get(call.name)
+                                            )
+                                            for i, call in enumerate(reply.tool_calls)
+                                        )
+                                    )
+                                )
+
+                            for call, (result, duration_ms) in zip(
+                                reply.tool_calls, outcomes, strict=True
+                            ):
+                                tool_message = Message.tool(call.id, result.content)
+                                messages.append(tool_message)
+                                new_messages.append(tool_message)
+                                yield ToolCallFinished(
+                                    task_id=task.id,
+                                    step=step,
+                                    call=call,
+                                    result=result,
+                                    duration_ms=duration_ms,
+                                )
+                        finally:
+                            step_span.end()
+                except RunCancelledError:
                     yield RunFinished(
                         task_id=task.id,
                         answer="",
-                        stop_reason=stop,
+                        stop_reason="cancelled",
                         steps=step,
                         usage=usage,
                         new_messages=repair_history(new_messages),
                     )
-                    return
-
-                step += 1
-                prepared = await control.guard(
-                    self._context.prepare(
-                        messages,
-                        history_end,
-                        limits=model.limits,
-                        model=model.name,
-                        overhead=overhead,
-                        state=summary_state,
-                        summarizer=summarizer,
-                    )
-                )
-                usage = usage + prepared.summary_usage
-                if prepared.changed:
-                    yield ContextCompacted(
-                        task_id=task.id,
-                        step=step,
-                        tokens_before=prepared.tokens_before,
-                        tokens_after=prepared.tokens_after,
-                        compacted_results=prepared.compacted_results,
-                        dropped_messages=prepared.dropped_messages,
-                        method=prepared.method,
-                        summarized_messages=prepared.summarized_messages,
-                        usage=prepared.summary_usage,
-                    )
-                try:
-                    response = await control.guard(
-                        model.client.complete(prepared.messages, specs, model.settings)
-                    )
-                except RunCancelledError:
-                    raise
-                except Exception as e:
-                    yield RunFailed(
-                        task_id=task.id,
-                        error=f"{type(e).__name__}: {e}",
-                        steps=step,
-                        usage=usage,
-                        new_messages=repair_history(new_messages),
-                    )
-                    return
-
-                usage = usage + response.usage
-                self._context.counter.calibrate(
-                    model.name, prepared.raw_tokens, response.usage.input_tokens
-                )
-                reply = response.message
-                messages.append(reply)
-                new_messages.append(reply)
-                yield LLMResponded(
-                    task_id=task.id,
-                    step=step,
-                    model=response.model,
-                    usage=response.usage,
-                    content=reply.content,
-                    tool_calls=reply.tool_calls,
-                    reasoning=response.reasoning,
-                )
-
-                if not reply.tool_calls:
-                    yield RunFinished(
-                        task_id=task.id,
-                        answer=reply.content,
-                        stop_reason="completed",
-                        steps=step,
-                        usage=usage,
-                        new_messages=new_messages,
-                    )
-                    return
-
-                for call in reply.tool_calls:
-                    yield ToolCallStarted(task_id=task.id, step=step, call=call)
-
-                refused: dict[int, ToolResult] = {}
-                for index, call in enumerate(reply.tool_calls):
-                    tool = self._tools.get(call.name)
-                    risk = tool.risk if tool is not None else None
-                    verdict = self._gate.evaluate(task, call, risk)
-                    if verdict.kind == "deny":
-                        refused[index] = ToolResult.error(f"Действие запрещено: {verdict.reason}.")
-                        yield ApprovalResolved(
-                            task_id=task.id,
-                            step=step,
-                            call=call,
-                            approved=False,
-                            reason=verdict.reason,
-                            decided_by="policy",
-                        )
-                    elif verdict.kind == "ask" and risk is not None:
-                        yield ApprovalRequested(task_id=task.id, step=step, call=call, risk=risk)
-                        decision = await control.guard(self._gate.ask(task, call, risk))
-                        yield ApprovalResolved(
-                            task_id=task.id,
-                            step=step,
-                            call=call,
-                            approved=decision.approved,
-                            reason=decision.reason,
-                            decided_by="handler",
-                        )
-                        if not decision.approved:
-                            refused[index] = ToolResult.error(_denial_text(decision.reason))
-
-                outcomes = await control.guard(
-                    asyncio.gather(
-                        *(
-                            self._execute(call, ctx, refused.get(i))
-                            for i, call in enumerate(reply.tool_calls)
-                        )
-                    )
-                )
-
-                for call, (result, duration_ms) in zip(reply.tool_calls, outcomes, strict=True):
-                    tool_message = Message.tool(call.id, result.content)
-                    messages.append(tool_message)
-                    new_messages.append(tool_message)
-                    yield ToolCallFinished(
-                        task_id=task.id,
-                        step=step,
-                        call=call,
-                        result=result,
-                        duration_ms=duration_ms,
-                    )
-        except RunCancelledError:
-            yield RunFinished(
-                task_id=task.id,
-                answer="",
-                stop_reason="cancelled",
-                steps=step,
-                usage=usage,
-                new_messages=repair_history(new_messages),
-            )
-        finally:
-            self._context.remember(task.session_id, summary_state, messages)
+                finally:
+                    self._context.remember(task.session_id, summary_state, messages)
+            finally:
+                run_span.end()
 
     async def run_to_end(
         self,
@@ -289,7 +473,7 @@ class Agent:
         settings = target.settings.model_copy(
             update={"temperature": 0.2, "max_output_tokens": SUMMARY_MAX_OUTPUT_TOKENS}
         )
-        return LLMSummarizer(target.client, settings)
+        return LLMSummarizer(target.client, settings, base_url=target.base_url)
 
     def _resolve_model(self, task: Task) -> ResolvedModel:
         if self._models is not None:
@@ -304,13 +488,30 @@ class Agent:
         )
 
     async def _execute(
-        self, call: ToolCall, ctx: ToolContext, refused: ToolResult | None
+        self,
+        call: ToolCall,
+        ctx: ToolContext,
+        refused: ToolResult | None,
+        risk: str | None = None,
     ) -> tuple[ToolResult, int]:
-        if refused is not None:
-            return refused, 0
-        started = time.perf_counter()
-        result = await self._tools.execute(call, ctx)
-        return result, int((time.perf_counter() - started) * 1000)
+        attributes: dict[str, AttributeValue] = {"assistant.tool.name": call.name}
+        if risk:
+            attributes["assistant.tool.risk"] = risk
+        tracer = trace.get_tracer(__name__)
+        with tracer.start_as_current_span(
+            f"assistant.tool.{call.name}", attributes=attributes
+        ) as span:
+            if refused is not None:
+                span.set_attribute("assistant.tool.refused", True)
+                return refused, 0
+            started = time.perf_counter()
+            result = await self._tools.execute(call, ctx)
+            duration_ms = int((time.perf_counter() - started) * 1000)
+            span.set_attribute("assistant.tool.duration_ms", duration_ms)
+            span.set_attribute("assistant.tool.is_error", result.is_error)
+            if result.is_error:
+                span.set_status(Status(StatusCode.ERROR, "ToolError"))
+            return result, duration_ms
 
     @staticmethod
     def _budget_exceeded(task: Task, step: int, usage: Usage) -> StopReason | None:

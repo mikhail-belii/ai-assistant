@@ -13,6 +13,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from assistant.core.contracts import ApprovalHandler, Decision, RiskLevel, RunFailed, Task, ToolCall
 from assistant.core.runtime import AgentRuntime
 from assistant.interfaces.commands import ChatState, CommandHandler
+from assistant.observability import set_interface
 
 
 async def send_text(bot: Bot, chat_id: int, text: str) -> None:
@@ -80,6 +81,7 @@ class TelegramInterface:
         commands = CommandHandler(runtime)
 
         async def handle(message: Message) -> None:
+            set_interface("telegram")
             text = (message.text or "").strip()
             if not text:
                 return
@@ -90,8 +92,10 @@ class TelegramInterface:
                 if name == "/start":
                     await message.answer("Ассистент готов. Отправь поручение или открой /help.")
                 elif name == "/help":
-                    await message.answer("Команды Telegram: /start, /models, /model, /check, /new.")
-                elif name in {"/models", "/model", "/check", "/new"}:
+                    await message.answer(
+                        "Команды Telegram: /start, /models, /model, /check, /new, /usage."
+                    )
+                elif name in {"/models", "/model", "/check", "/new", "/usage"}:
                     if name == "/new" and not runtime.is_idle():
                         await message.answer("Дождись завершения задач перед очисткой истории.")
                         return
@@ -102,7 +106,9 @@ class TelegramInterface:
                     await message.answer("Команда недоступна в Telegram. Список команд: /help.")
                 return
 
-            task = Task(text=text, session_id=state.session_id, model=state.model)
+            task = Task(
+                text=text, session_id=state.session_id, model=state.model, interface="telegram"
+            )
             self._chats[task.id] = chat_id
             try:
                 handle = await runtime.submit(task)

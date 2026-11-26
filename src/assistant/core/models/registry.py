@@ -38,6 +38,8 @@ class ResolvedModel:
     client: LLMClient
     settings: GenerationSettings
     limits: ContextLimits
+    # Добавлено с дефолтом: адрес нужен только для атрибутов наблюдаемости.
+    base_url: str = ""
 
 
 class ModelResolver(Protocol):
@@ -157,6 +159,7 @@ class ModelRegistry:
                 max_tokens=self._overrides.max_tokens,
                 keep_recent_steps=self._overrides.keep_recent_steps,
             ),
+            base_url=profile.base_url,
         )
 
     async def check(self, profile: ModelProfile, api_key: str | None) -> ValidationReport:

@@ -10,29 +10,20 @@ from typing import Any, cast
 from uuid import uuid4
 
 import chromadb
+from opentelemetry import trace
 
 from assistant.core.contracts import MemoryItem
 from assistant.memory.embedder import Embedder
 
 logger = logging.getLogger(__name__)
 
-MIN_ITEMS_BEFORE_RELAX = 5
-
-
 def select_recall_items(
     items: Sequence[MemoryItem],
     *,
     limit: int,
     threshold: float,
-    near_max_score_window: float,
 ) -> list[MemoryItem]:
-    """Отбирает записи для контекста по score.
-
-    Сначала берём всё, что не ниже ``threshold``. Если таких меньше пяти,
-    добавляем записи, которые отстают от лучшего результата не больше чем на
-    ``near_max_score_window`` процентных пунктов. Если ни одна запись не
-    прошла порог, смягчение не применяется — возвращается пустой список.
-    """
+    """Отбирает для контекста записи со score не ниже ``threshold``."""
     sorted_items = sorted(items, key=lambda item: -item.score)
     deduped: list[MemoryItem] = []
     seen: set[str] = set()
@@ -42,19 +33,7 @@ def select_recall_items(
         seen.add(item.id)
         deduped.append(item)
 
-    selected = [item for item in deduped if item.score >= threshold]
-
-    if len(selected) < MIN_ITEMS_BEFORE_RELAX and selected:
-        max_score = selected[0].score
-        relaxed_cutoff = max_score - near_max_score_window / 100.0
-        selected_ids = {item.id for item in selected}
-        for item in deduped:
-            if item.id in selected_ids:
-                continue
-            if item.score > relaxed_cutoff:
-                selected.append(item)
-
-    return selected[:limit]
+    return [item for item in deduped if item.score >= threshold][:limit]
 
 
 class ChromaMemoryStore:
@@ -77,12 +56,10 @@ class ChromaMemoryStore:
         max_items: int = 1000,
         collection_name: str = "agent_memory",
         recall_threshold: float = 0.4,
-        near_max_score_window: float = 10.0,
     ) -> None:
         self._embedder = embedder
         self._max_items = max_items
         self._recall_threshold = recall_threshold
-        self._near_max_score_window = near_max_score_window
         self._collection_name = collection_name
         self._embedding_signature = embedder.signature
 
@@ -130,7 +107,8 @@ class ChromaMemoryStore:
         async with self._reindex_lock:
             if not self._needs_reindex:
                 return
-            await self._reindex()
+            with trace.get_tracer(__name__).start_as_current_span("assistant.memory.reindex"):
+                await self._reindex()
             self._needs_reindex = False
 
     async def _reindex(self) -> None:
@@ -296,10 +274,24 @@ class ChromaMemoryStore:
             candidates,
             limit=limit,
             threshold=self._recall_threshold,
-            near_max_score_window=self._near_max_score_window,
         )
 
     async def recall(self, query: str, limit: int = 10) -> list[MemoryItem]:
+        tracer = trace.get_tracer(__name__)
+        with tracer.start_as_current_span(
+            "assistant.memory.recall",
+            attributes={
+                "assistant.memory.limit": limit,
+                "assistant.memory.recall_threshold": self._recall_threshold,
+            },
+        ) as span:
+            items = await self._recall_impl(query, limit)
+            span.set_attribute("assistant.memory.items", len(items))
+            if items:
+                span.set_attribute("assistant.memory.top_score", items[0].score)
+            return items
+
+    async def _recall_impl(self, query: str, limit: int = 10) -> list[MemoryItem]:
         try:
             await self._ensure_index()
         except Exception:
@@ -376,17 +368,15 @@ class ChromaMemoryStore:
             matched,
             limit=limit,
             threshold=self._recall_threshold,
-            near_max_score_window=self._near_max_score_window,
         )
 
         scores = [round(item.score, 4) for item in matched]
         logger.info(
-            "ChromaDB recall: query='%s', scores=%s, kept=%d (threshold=%.2f, window=%.2f)",
+            "ChromaDB recall: query='%s', scores=%s, kept=%d (threshold=%.2f)",
             query[:80],
             scores,
             len(selected),
             self._recall_threshold,
-            self._near_max_score_window,
         )
         return selected
 

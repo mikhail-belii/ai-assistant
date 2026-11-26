@@ -52,6 +52,7 @@ class PreparedContext:
     summarized_messages: int = 0
     method: CompactionMethod | None = None
     summary_usage: Usage = field(default_factory=Usage)
+    summary_model: str = ""
 
     @property
     def changed(self) -> bool:
@@ -143,6 +144,7 @@ class ContextManager:
         method: CompactionMethod | None = None
         summarized = compacted = dropped = 0
         summary_usage = Usage()
+        summary_model = ""
 
         over_soft = limits.compact_after_tokens is not None and before > limits.compact_after_tokens
         if over_soft and summarizer is not None:
@@ -155,6 +157,7 @@ class ContextManager:
                     logger.exception("Не удалось пересказать историю, применяю обрезку")
                 else:
                     summary_usage = result.usage
+                    summary_model = result.model
                     if result.text:
                         state.text, state.covered = result.text, cut
                         summarized = cut - start
@@ -191,6 +194,7 @@ class ContextManager:
             summarized_messages=summarized,
             method=method,
             summary_usage=summary_usage,
+            summary_model=summary_model,
         )
 
 

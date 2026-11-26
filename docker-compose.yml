@@ -1,0 +1,56 @@
+name: assistant-observability
+
+services:
+  phoenix:
+    image: arizephoenix/phoenix:latest
+    ports:
+      - "6006:6006" # UI и OTLP/HTTP
+    environment:
+      - PHOENIX_WORKING_DIR=/mnt/data
+      # В Docker Phoenix слушает не-loopback-адрес и иначе включает auth автоматически,
+      # из-за чего OTLP-экспортер получает 401 Unauthorized.
+      - PHOENIX_ENABLE_AUTH=false
+    volumes:
+      - phoenix_data:/mnt/data
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:latest
+    command: ["--config=/etc/otel-collector-config.yaml"]
+    volumes:
+      - ./otel-collector-config.yaml:/etc/otel-collector-config.yaml:ro
+    ports:
+      - "4318:4318" # OTLP/HTTP от ассистента
+      - "8889:8889" # метрики в формате Prometheus (для отладки)
+    depends_on:
+      - phoenix
+
+  prometheus:
+    image: prom/prometheus:latest
+    command: ["--config.file=/etc/prometheus/prometheus.yml"]
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+    depends_on:
+      - otel-collector
+
+  grafana:
+    image: grafana/grafana:latest
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+
+volumes:
+  phoenix_data:
+  prometheus_data:
+  grafana_data:

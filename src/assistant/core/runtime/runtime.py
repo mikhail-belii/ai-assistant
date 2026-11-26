@@ -2,10 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections import deque
 from collections.abc import AsyncGenerator, AsyncIterator, Iterable
 from dataclasses import dataclass, field
 from types import TracebackType
+from typing import TYPE_CHECKING
+
+from opentelemetry import trace
+from opentelemetry.trace import Status, StatusCode
+from opentelemetry.util.types import AttributeValue
 
 from assistant.core.agent import Agent, RunControl
 from assistant.core.contracts import (
@@ -22,6 +28,10 @@ from assistant.core.contracts import (
     Usage,
 )
 from assistant.core.models import ModelRegistry
+from assistant.observability.context import bind_task_context
+
+if TYPE_CHECKING:
+    from assistant.observability import Observability
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +76,8 @@ class _Job:
     handle: TaskHandle
     control: RunControl = field(default_factory=RunControl)
     run: AsyncGenerator[AgentEvent] | None = None
+    queued_at_ns: int = field(default_factory=time.time_ns)
+    queued_position: int = 0
 
 
 class AgentRuntime:
@@ -75,9 +87,11 @@ class AgentRuntime:
         sessions: SessionStore,
         sinks: Iterable[EventSink] = (),
         models: ModelRegistry | None = None,
+        observability: Observability | None = None,
     ) -> None:
         self._agent = agent
         self._models = models
+        self._observability = observability
         self._sessions = sessions
         self._sinks = list(sinks)
         self._owner_queue: deque[_Job] = deque()
@@ -90,6 +104,12 @@ class AgentRuntime:
         self._worker: asyncio.Task[None] | None = None
         self._background: set[asyncio.Task[None]] = set()
         self._closing = False
+
+    @property
+    def _tracer(self) -> trace.Tracer:
+        if self._observability is not None:
+            return self._observability.tracer
+        return trace.get_tracer("assistant.runtime")
 
     @property
     def agent(self) -> Agent:
@@ -130,6 +150,8 @@ class AgentRuntime:
             self._worker.cancel()
             await asyncio.gather(self._worker, return_exceptions=True)
             self._worker = None
+        if self._observability is not None:
+            self._observability.shutdown()
 
     async def __aenter__(self) -> AgentRuntime:
         await self.start()
@@ -150,9 +172,19 @@ class AgentRuntime:
         queue = self._owner_queue if task.source == "owner" else self._autonomous_queue
         queue.append(job)
         self._idle.clear()
-        await self._emit(
-            job, TaskQueued(task_id=task.id, source=task.source, position=self._position(job))
-        )
+        job.queued_position = self._position(job)
+        with bind_task_context(
+            task_id=task.id,
+            session_id=task.session_id,
+            source=task.source,
+            interface=task.interface,
+        ):
+            await self._emit(
+                job,
+                TaskQueued(
+                    task_id=task.id, source=task.source, position=job.queued_position
+                ),
+            )
         self._wake.set()
         return job.handle
 
@@ -223,16 +255,51 @@ class AgentRuntime:
                 self._current = None
 
     async def _drive(self, job: _Job) -> None:
+        task = job.task
+        attributes: dict[str, AttributeValue] = {
+            "assistant.task.id": task.id,
+            "assistant.session.id": task.session_id,
+            "assistant.task.source": task.source,
+            "assistant.interface": task.interface,
+        }
+        with bind_task_context(
+            task_id=task.id,
+            session_id=task.session_id,
+            source=task.source,
+            interface=task.interface,
+        ):
+            with self._tracer.start_as_current_span(
+                "assistant.task",
+                attributes=attributes,
+                start_time=job.queued_at_ns,
+                record_exception=False,
+            ) as span:
+                queue_span = self._tracer.start_span(
+                    "assistant.queue",
+                    start_time=job.queued_at_ns,
+                    attributes={"assistant.queue.position": job.queued_position},
+                )
+                queue_span.end()
+                try:
+                    await self._run_job(job, span)
+                except Exception as exc:
+                    span.record_exception(exc)
+                    span.set_status(Status(StatusCode.ERROR, type(exc).__name__))
+                    raise
+
+    async def _run_job(self, job: _Job, span: trace.Span) -> None:
         run = job.run
         if run is None:
             history = await self._sessions.load(job.task.session_id)
             run = job.run = self._agent.run(job.task, history, job.control)
         else:
+            span.add_event("assistant.task.resumed")
             await self._emit(job, TaskResumed(task_id=job.task.id))
 
         while True:
             if self._should_yield_to_owner(job):
                 self._paused.append(job)
+                span.add_event("assistant.task.paused")
                 await self._emit(
                     job,
                     TaskPaused(task_id=job.task.id, reason="поступило поручение владельца"),
@@ -249,6 +316,7 @@ class AgentRuntime:
                 return
 
             if isinstance(event, RunFinished | RunFailed):
+                self._record_final(span, event)
                 await self._save_history(job, event)
                 await self._emit(job, event)
                 await run.aclose()
@@ -277,6 +345,19 @@ class AgentRuntime:
                 await sink.handle(event)
             except Exception:
                 logger.exception("Подписчик %s упал на событии %s", type(sink).__name__, event.type)
+
+    @staticmethod
+    def _record_final(span: trace.Span, event: FinalEvent) -> None:
+        if not span.is_recording():
+            return
+        if isinstance(event, RunFinished):
+            span.set_attribute("assistant.run.stop_reason", event.stop_reason)
+        span.set_attribute("assistant.run.steps", event.steps)
+        span.set_attribute("assistant.run.usage.input_tokens", event.usage.input_tokens)
+        span.set_attribute("assistant.run.usage.output_tokens", event.usage.output_tokens)
+        span.set_attribute("assistant.run.usage.cached_tokens", event.usage.cached_tokens)
+        if isinstance(event, RunFailed):
+            span.set_status(Status(StatusCode.ERROR, "RunFailed"))
 
     async def _fail(self, job: _Job, error: str) -> None:
         if job.run is not None:

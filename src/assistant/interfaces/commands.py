@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Protocol
 
 from pydantic import ValidationError
@@ -16,6 +17,7 @@ from assistant.core.models import (
     generate_secret_key,
 )
 from assistant.core.runtime import AgentRuntime
+from assistant.observability.usage import get_usage_store
 
 DEFAULT_BASE_URL = "http://localhost:11434/v1"
 DEFAULT_CONTEXT_WINDOW = 8192
@@ -57,6 +59,7 @@ class CommandHandler:
             "/check": (self._check, "проверить, что модель отвечает: /check <имя>"),
             "/new": (self._new, "очистить историю этого чата"),
             "/logs": (self._logs, "уровень видимости логов: /logs [debug/info/warning/error]"),
+            "/usage": (self._usage, "учёт токенов за today/7d: /usage [today|7d]"),
         }
 
     @property
@@ -156,6 +159,37 @@ class CommandHandler:
             return
         logging.root.setLevel(level)
         await io.say(f"Уровень логирования изменён на {level_name.lower()}")
+
+    async def _usage(self, argument: str, state: ChatState, io: Prompter) -> None:
+        del state
+        store = get_usage_store()
+        if store is None:
+            await io.say("Локальный учёт токенов не подключён.")
+            return
+        period = argument.lower() or "today"
+        days = 7 if period in {"7d", "week", "неделя"} else 1
+        now = datetime.now(UTC)
+        since = (now - timedelta(days=days)).replace(hour=0, minute=0, second=0, microsecond=0)
+        totals = store.totals_since(since)
+        if not totals.events:
+            await io.say(f"За период {period} записей о токенах нет.")
+            return
+        lines = [
+            f"Токены за {period}: {totals.tokens} "
+            f"(input {totals.input_tokens}, output {totals.output_tokens}, "
+            f"cache {totals.cached_tokens}; {totals.events} запросов)",
+        ]
+        by_purpose = store.tokens_by_purpose_since(since)
+        if by_purpose:
+            parts = ", ".join(
+                f"{name} {tokens}" for name, tokens in sorted(by_purpose.items())
+            )
+            lines.append(f"По назначению: {parts}")
+        top = store.top_tasks_since(since)
+        if top:
+            tasks = ", ".join(f"{task_id} {tokens}" for task_id, tokens in top)
+            lines.append(f"Задачи с наибольшим расходом токенов: {tasks}")
+        await io.say("\n".join(lines))
 
     async def _remove_provider(self, argument: str, state: ChatState, io: Prompter) -> None:
         name = argument or await io.ask("Какую модель удалить?")

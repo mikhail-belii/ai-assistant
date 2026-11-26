@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from collections.abc import Sequence
 from typing import Any, cast
 
@@ -12,6 +13,8 @@ from openai.types.chat import (
     ChatCompletionMessageFunctionToolCallParam,
     ChatCompletionMessageParam,
 )
+from opentelemetry import trace
+from opentelemetry.trace import Status, StatusCode
 
 from assistant.core.contracts import (
     GenerationSettings,
@@ -22,6 +25,16 @@ from assistant.core.contracts import (
     ToolSpec,
     Usage,
 )
+from assistant.observability.attributes import (
+    llm_span_attributes,
+    provider_from_base_url,
+    usage_attributes,
+)
+from assistant.observability.config import get_config
+from assistant.observability.context import current_call_purpose
+from assistant.observability.redaction import mask_secrets
+
+logger = logging.getLogger(__name__)
 
 _REASONING_FIELDS = ("reasoning", "reasoning_content")
 
@@ -139,6 +152,7 @@ class OpenAICompatibleClient:
         max_retries: int = 2,
         client: AsyncOpenAI | None = None,
     ) -> None:
+        self._base_url = base_url
         self._client = client or AsyncOpenAI(
             base_url=base_url,
             api_key=api_key,
@@ -152,15 +166,59 @@ class OpenAICompatibleClient:
         tools: Sequence[ToolSpec],
         settings: GenerationSettings,
     ) -> LLMResponse:
-        try:
-            completion = await self._client.chat.completions.create(
-                model=settings.model,
-                messages=[to_openai_message(m) for m in messages],
-                tools=[to_openai_tool(t) for t in tools] if tools else omit,
-                temperature=_or_omit(settings.temperature),
-                max_tokens=_or_omit(settings.max_output_tokens),
-            )
-        except APIError as e:
-            raise LLMError(f"Ошибка API модели: {e}") from e
+        provider = provider_from_base_url(self._base_url)
+        purpose = current_call_purpose()
+        attrs = llm_span_attributes(
+            model=settings.model,
+            provider=provider,
+            purpose=purpose,
+            base_url=self._base_url,
+        )
+        current = trace.get_current_span()
+        owns_span = not current.is_recording()
+        span = (
+            trace.get_tracer(__name__).start_span("llm.generate", attributes=attrs)
+            if owns_span
+            else current
+        )
+        span.set_attributes(attrs)
+        with trace.use_span(span, end_on_exit=owns_span):
+            try:
+                completion = await self._client.chat.completions.create(
+                    model=settings.model,
+                    messages=[to_openai_message(m) for m in messages],
+                    tools=[to_openai_tool(t) for t in tools] if tools else omit,
+                    temperature=_or_omit(settings.temperature),
+                    max_tokens=_or_omit(settings.max_output_tokens),
+                )
+                response = from_openai_completion(completion)
+            except APIError as e:
+                span.set_status(Status(StatusCode.ERROR, type(e).__name__))
+                span.set_attribute("error.type", type(e).__name__)
+                logger.warning(
+                    "LLM API завершился ошибкой %s после не более чем %s повторов",
+                    type(e).__name__,
+                    self._client.max_retries,
+                )
+                raise LLMError(f"Ошибка API модели: {e}") from e
+            except LLMError as e:
+                span.set_status(Status(StatusCode.ERROR, type(e).__name__))
+                span.set_attribute("error.type", type(e).__name__)
+                raise
 
-        return from_openai_completion(completion)
+            span.set_attributes(usage_attributes(response.usage))
+            span.set_attribute("gen_ai.response.model", response.model)
+
+            config = get_config()
+            if config.capture_content:
+                span.set_attribute(
+                    "input.value",
+                    mask_secrets(
+                        json.dumps([to_openai_message(m) for m in messages], ensure_ascii=False)
+                    )[: config.capture_chars],
+                )
+                span.set_attribute(
+                    "output.value",
+                    mask_secrets(response.message.content)[: config.capture_chars],
+                )
+            return response

@@ -48,7 +48,13 @@ async def test_trace_roundtrip(tmp_path: Path) -> None:
     ]
     assert isinstance(events[1], LLMResponded)
     assert events[1].usage.input_tokens == 5
+    # Политика конфиденциальности: метаданные остаются, содержимое — нет.
+    assert events[1].content == ""
     last = events[-1]
     assert isinstance(last, RunFinished)
-    assert last.answer == "готово"
-    assert "привет" in tracer.path_for(task.id).read_text(encoding="utf-8")
+    assert last.answer == ""
+    assert last.usage.output_tokens == 2
+    raw = tracer.path_for(task.id).read_text(encoding="utf-8")
+    assert "привет" not in raw
+    assert "готово" not in raw
+    assert f'"task_id":"{task.id}"' in raw

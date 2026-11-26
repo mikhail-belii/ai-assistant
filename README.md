@@ -92,6 +92,7 @@ uv run assistant
 | `/check [имя]` | проверить модель |
 | `/new` | очистить историю чата |
 | `/logs [уровень]` | показать или изменить уровень логирования (`debug`, `info`, `warning`, `error`, `critical`) |
+| `/usage [today\|7d]` | локальный отчёт по токенам (без Phoenix) |
 | `/exit` | выход |
 
 Любой другой текст — поручение агенту. Перед опасными действиями (выполнение команд оболочки) агент спрашивает разрешения.
@@ -158,15 +159,57 @@ max_output_tokens = 8192
 | `ASSISTANT_MEMORY_MAX_ITEMS` | `1000` | максимальное число записей в памяти |
 | `ASSISTANT_MEMORY_RECALL_LIMIT` | `10` | сколько воспоминаний добавлять в промпт |
 | `ASSISTANT_MEMORY_RECALL_THRESHOLD` | `0.4` | минимальный score (cosine similarity 0–1) для включения воспоминания в контекст; записи ниже порога отфильтровываются |
-| `ASSISTANT_MEMORY_NEAR_MAX_SCORE_WINDOW` | `10` | запас по score в процентных пунктах (10 = 0.10): если записей выше порога от одной до четырёх, добавляются записи, отстающие от лучшего score среди прошедших порог не больше чем на это значение |
 | `ASSISTANT_TOOL_TIMEOUT_S` | `300` | таймаут инструмента |
 | `ASSISTANT_TOOL_MAX_OUTPUT_CHARS` | `20000` | обрезка слишком длинного результата инструмента |
 | `ASSISTANT_COMMAND_TIMEOUT_S` | `120` | таймаут команды оболочки |
 | `ASSISTANT_BUILTIN_TOOLS` | `true` | встроенные инструменты `list_files`, `read_file`, `run_command` |
 | `ASSISTANT_LLM_TIMEOUT_S` | `120` | таймаут запроса к модели |
 | `ASSISTANT_LLM_MAX_RETRIES` | `2` | повторы запроса при сетевых ошибках |
+| `ASSISTANT_LOG_LEVEL` | `INFO` | уровень root-логгера |
+| `ASSISTANT_LOG_FORMAT` | `text` | `text` для разработки, `json` для сбора логов |
+| `ASSISTANT_LOG_FILE` | — | дополнительный файл лога с ротацией |
+| `ASSISTANT_TRACING_ENABLED` | `false` | включить OTLP-трассировку в Phoenix |
+| `ASSISTANT_TRACE_ENDPOINT` | `http://localhost:6006` | OTLP-приёмник; в Docker-стеке — `http://localhost:4318` (collector); также читается `PHOENIX_COLLECTOR_ENDPOINT` |
+| `ASSISTANT_TRACE_PROTOCOL` | `http/protobuf` | `http/protobuf` или `grpc` |
+| `ASSISTANT_TRACING_SAMPLE_RATE` | `1.0` | доля трассируемых задач; ошибки и задачи `owner` трассируются всегда |
+| `ASSISTANT_ALWAYS_TRACE_OWNER` | `true` | сохранять все trace поручений владельца независимо от sampling |
+| `ASSISTANT_TRACE_RETENTION_DAYS` | `14` | срок хранения JSONL-трейсов |
+| `ASSISTANT_USAGE_RETENTION_DAYS` | `30` | срок хранения локальных записей о токенах |
+| `ASSISTANT_TRACE_CAPTURE_CONTENT` | `false` | писать ли текст промптов/ответов в спаны и JSONL |
+| `ASSISTANT_TRACE_CAPTURE_CHARS` | `2000` | лимит символов при включённом capture |
+| `PHOENIX_PROJECT_NAME` | `ai-assistant` | проект Phoenix в UI |
+
+Стоимость в деньгах не рассчитывается: единственная мера расхода — токены (`input`, `output`, `cached`).
 
 Файлы `.env` и `.assistant/` в git не попадают.
+
+### Наблюдаемость
+
+Телеметрия **выключена по умолчанию**: при `ASSISTANT_TRACING_ENABLED=false` приложение не делает сетевых запросов к бэкенду трассировки, а инструментация работает как no-op. JSONL-трейсы при этом пишутся всегда и остаются офлайн-источником истины.
+
+Политика данных по умолчанию — только метаданные:
+
+| Канал | Что попадает |
+| --- | --- |
+| Структурированные логи | `task_id`, `session_id`, `source`, `interface`, `model`, `step`, `trace_id`, `span_id`, тип ошибки и сообщение без секретов |
+| `.assistant/traces/<task_id>.jsonl` | тип и порядок событий, токены, длительности, решения по подтверждениям; текст запросов/ответов и аргументы инструментов заменены на пустые значения |
+| OTel-спаны | дерево `assistant.task → assistant.run → assistant.step → llm.generate / assistant.tool.*`, модель, провайдер, токены, статус |
+
+Текст промптов, system prompt, ответов и результатов инструментов можно включить только явной настройкой `ASSISTANT_TRACE_CAPTURE_CONTENT=true`; значения обрезаются до `ASSISTANT_TRACE_CAPTURE_CHARS`. Ключи из `.env`, `models.db` и заголовки `Authorization` маскируются в любом режиме.
+
+Бэкенды наблюдаемости запускаются в Docker Compose: Phoenix, OTel Collector, Prometheus и Grafana. Порты и порядок запуска — в разделе [«Учёт токенов: где и как посмотреть»](#учёт-токенов-где-и-как-посмотреть) ниже.
+
+### Учёт токенов: где и как посмотреть
+
+Расход измеряется только в токенах: `input`, `output` и отдельно `cached`. Пересчёта в деньги, таблицы цен и бюджетов в USD нет.
+
+| Где смотреть | Что нужно | Что даёт |
+| --- | --- | --- |
+| `/usage [today\|7d]` в CLI или Telegram | ничего, работает всегда | итог по токенам, разбивка по `agent`/`summary`/`embedding`, задачи с наибольшим расходом |
+| `.assistant/usage.db` | любой SQLite-клиент | отдельные записи с `task_id`, моделью, источником, интерфейсом |
+| Логи и `.assistant/traces/<task_id>.jsonl` | `ASSISTANT_LOG_FORMAT=json`, `ASSISTANT_LOG_FILE` | события задачи по порядку, `trace_id`, токены, ошибки и решения по подтверждениям |
+| Phoenix UI | `ASSISTANT_TRACING_ENABLED=true` | дерево trace, токены в атрибутах спанов, фильтры по задачам и моделям |
+| Prometheus / Grafana | `docker compose up -d` | счётчики токенов, задач, ошибок и подтверждений во времени |
 
 ## Долговременная память
 
@@ -174,7 +217,7 @@ max_output_tokens = 8192
 
 1. Текст запроса преобразуется в эмбеддинг через OpenAI-совместимый embedding API (по умолчанию — Ollama с мультиязычной моделью `bge-m3`).
 2. ChromaDB ищет наиболее близкие векторы (cosine similarity).
-3. Берём все записи со score не ниже `memory_recall_threshold` (по умолчанию 0.4). Если прошедших порог от одной до четырёх, дополнительно берём записи, которые отстают от лучшего score **среди прошедших порог** не больше чем на `memory_near_max_score_window` (по умолчанию 10 процентных пунктов = 0.10). Если выше порога нет ни одной записи, список остаётся пустым.
+3. Берём все записи со score не ниже `memory_recall_threshold` (по умолчанию 0.4). Остальные записи игнорируются: если выше порога нет ни одной, список пуст.
 4. В контекст попадает до `memory_recall_limit` записей (по умолчанию 10) с указанием score (cosine similarity, от 0 до 1).
 
 Запись должна быть самодостаточной и содержательной (до 300 символов): конкретные сущности, контекст, причина и результат. Чем информативнее текст, тем точнее embedding и поиск по разным формулировкам. Указания вроде «при ответах про транспорт учитывай…» можно передать отдельно в поле `instruction`: они показываются агенту при извлечении, но не участвуют в embedding.
@@ -252,7 +295,14 @@ flowchart TB
         registry --> sandbox
     end
 
-    runtime -->|"события"| sinks["EventSink<br/>трейсы, отчёты, бот"]
+    runtime -->|"события"| sinks["EventSink<br/>JSONL, OTel, бот"]
+    sinks --> jsonl[".assistant/traces/*.jsonl<br/>только метаданные по умолчанию"]
+    sinks --> otel["OpenTelemetry SDK<br/>драйвер, шаги, LLM, инструменты"]
+    otel --> collector["OTel Collector :4318<br/>Docker Compose"]
+    collector -->|traces| phoenix["Phoenix :6006<br/>UI trace"]
+    collector -->|metrics| prom["Prometheus :9090<br/>PromQL"]
+    prom --> grafana["Grafana :3000<br/>дашборд токенов"]
+    logs["JSON-логи<br/>task_id + trace_id"] -. "связь по task_id" .-> phoenix
     models --> llm["LLM-провайдеры<br/>Ollama, DeepSeek, ..."]
     tools["Инструменты и MCP"] -->|ToolProvider| registry
     skills["Скиллы<br/>skills/*/SKILL.md"] -->|SkillCatalog| context
@@ -283,6 +333,7 @@ src/assistant/
 │   ├── llm/           адаптер OpenAI-совместимого API
 │   └── tools/         ToolRegistry
 ├── harness/           политики, подтверждения, песочница, хранение истории, трейсинг
+├── observability/     контекст задачи, JSON-логи, OTel-провайдер, атрибуты, метрики, redaction
 ├── app/bootstrap.py   build_runtime — единственная точка сборки
 ├── config.py          Settings
 ├── interfaces/        консольный клиент, обработчик команд
@@ -300,7 +351,12 @@ models.toml            профили моделей
 | `.assistant/sessions.db` | история чатов |
 | `.assistant/models.db` | добавленные модели, ключи зашифрованы |
 | `.assistant/chroma_memory/` | векторы, тексты и метаданные памяти (ChromaDB) |
-| `.assistant/traces/<id задачи>.jsonl` | все события запуска: промпт, шаги, токены, вызовы, решения по подтверждениям |
+| `.assistant/traces/<id задачи>.jsonl` | порядок событий, токены, вызовы, решения по подтверждениям; промпты и результаты инструментов по умолчанию пусты |
+| `.assistant/logs/assistant.log` | структурированные логи, если задан `ASSISTANT_LOG_FILE` |
+| `.assistant/usage.db` | локальный офлайн-учёт токенов для `/usage` |
+| Docker volume `phoenix_data` | база Phoenix со спанами; хранилище бэкенда, не исходный код |
+| Docker volume `prometheus_data` | метрики Prometheus (история для дашборда) |
+| Docker volume `grafana_data` | дашборды и настройки Grafana |
 
 ## Безопасность
 
