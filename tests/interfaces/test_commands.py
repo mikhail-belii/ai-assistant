@@ -18,6 +18,7 @@ from assistant.core.runtime import AgentRuntime
 from assistant.harness import DockerSandbox, InMemorySessionStore
 from assistant.harness.sandbox_settings import load_image
 from assistant.interfaces import ChatState, CommandHandler
+from assistant.interfaces.display import OutputCategory
 from assistant.testing import call, reply_text, reply_tool_calls
 
 
@@ -263,6 +264,48 @@ async def test_logs_invalid_level(tmp_path: Path, state: ChatState) -> None:
 
     assert "Неизвестный уровень 'foobar" in io.output
     assert "debug" in io.output
+
+
+async def test_show_lists_categories_and_changes_visibility(
+    tmp_path: Path, state: ChatState
+) -> None:
+    _, commands = await make(tmp_path)
+    io = ScriptedPrompter()
+
+    await commands.handle("/show", state, io)
+    assert "tools" in io.output
+    assert "on " in io.output
+
+    await commands.handle("/show tools off", state, io)
+    assert not state.outputs.enabled(OutputCategory.TOOLS)
+
+    await commands.handle("/show tools", state, io)
+    assert state.outputs.enabled(OutputCategory.TOOLS)
+
+    await commands.handle("/show prompt on", state, io)
+    assert state.outputs.enabled(OutputCategory.PROMPT)
+
+
+async def test_show_all_off_and_on(tmp_path: Path, state: ChatState) -> None:
+    _, commands = await make(tmp_path)
+    io = ScriptedPrompter()
+
+    await commands.handle("/show all off", state, io)
+    assert not any(state.outputs.enabled(category) for category in OutputCategory)
+
+    await commands.handle("/show all on", state, io)
+    assert all(state.outputs.enabled(category) for category in OutputCategory)
+
+
+async def test_show_rejects_unknown_category_and_value(tmp_path: Path, state: ChatState) -> None:
+    _, commands = await make(tmp_path)
+    io = ScriptedPrompter()
+
+    await commands.handle("/show unknown", state, io)
+    assert "Неизвестная категория 'unknown'" in io.output
+
+    await commands.handle("/show tools maybe", state, io)
+    assert "Некорректное значение 'maybe'" in io.output
 
 
 async def test_sandbox_shows_local(tmp_path: Path, state: ChatState) -> None:

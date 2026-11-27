@@ -28,6 +28,10 @@ flowchart TB
     end
 
     runtime -->|"события"| sinks["EventSink<br/>JsonlTracer, отчёты, бот"]
+    sinks -->|"при включении"| otel["Observability<br/>OTel: спаны, метрики, логи"]
+    otel --> collector["OTel Collector"]
+    collector --> phoenix["Phoenix (трейсы)"]
+    collector --> prom["Prometheus → Grafana (метрики)"]
     models --> llm["LLM-провайдеры<br/>Ollama, DeepSeek, ..."]
     tools["Инструменты<br/>tools_builtin + MCP"] -->|ToolProvider| registry
     skills["Скиллы<br/>skills/*/SKILL.md"] -->|SkillCatalog| context
@@ -53,6 +57,7 @@ sequenceDiagram
     RT->>AG: run(task, history, control)
     AG->>MR: resolve(model) → ResolvedModel
     AG->>CM: build_system_prompt(base, task)
+    AG->>CM: build_memory_context(task)
     loop по шагам (max_steps/tokens)
         AG->>CM: prepare(messages) → summary/compact/truncate/drop
         AG->>LLM: complete(messages, specs, settings)

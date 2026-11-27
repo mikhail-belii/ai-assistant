@@ -54,6 +54,8 @@ from assistant.harness import (
     SqliteSessionStore,
 )
 from assistant.harness.sandbox_settings import load_image
+from assistant.observability import Observability, ObservabilityConfig, OtelEventSink
+from assistant.observability.usage import configure_usage_store
 from assistant.skills import DirectorySkillCatalog
 from assistant.skills.invocation import web_research_query
 from assistant.tools_builtin import (
@@ -85,6 +87,7 @@ class Plugins:
     skill_catalog: SkillCatalog | None = None
     memory_store: MemoryStore | None = None
     context_contributors: list[ContextContributor] = field(default_factory=list[ContextContributor])
+    observability: Observability | None = None
 
 
 def default_system_prompt(workdir: Path) -> str:
@@ -166,7 +169,6 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
                 max_items=settings.memory_max_items,
                 collection_name=settings.memory_collection_name,
                 recall_threshold=settings.memory_recall_threshold,
-                near_max_score_window=settings.memory_near_max_score_window,
             )
             plugins.memory_store = memory_store
 
@@ -223,8 +225,23 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
     )
 
     sessions = plugins.session_store or SqliteSessionStore(data_dir / "sessions.db")
-    sinks: list[EventSink] = [JsonlTracer(data_dir / "traces"), *plugins.event_sinks]
-    return AgentRuntime(agent=agent, sessions=sessions, sinks=sinks, models=models)
+    configure_usage_store(settings)
+    observability = plugins.observability or Observability(
+        ObservabilityConfig.from_settings(settings)
+    )
+    sinks: list[EventSink] = [
+        JsonlTracer(data_dir / "traces", retention_days=settings.trace_retention_days)
+    ]
+    if observability.config.enabled:
+        sinks.append(OtelEventSink())
+    sinks.extend(plugins.event_sinks)
+    return AgentRuntime(
+        agent=agent,
+        sessions=sessions,
+        sinks=sinks,
+        models=models,
+        observability=observability,
+    )
 
 
 def _explicit_web_search(task: Task) -> ToolCall | None:
@@ -311,12 +328,14 @@ def build_context(
     if catalog is not None:
         contributors.append(SkillsContributor(catalog))
     contributors.extend(plugins.context_contributors)
+    memory_contributors: list[ContextContributor] = []
     if plugins.memory_store is not None:
+        # Политика — часть статических правил; найденные факты — динамический контекст.
         contributors.append(MemoryPolicyContributor())
-        contributors.append(
+        memory_contributors.append(
             MemoryContributor(plugins.memory_store, limit=settings.memory_recall_limit)
         )
-    return ContextManager(contributors)
+    return ContextManager(contributors, memory_contributors=memory_contributors)
 
 
 def _environment(settings: Settings) -> dict[str, str]:

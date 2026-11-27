@@ -38,8 +38,8 @@
 
 | Файл | Сущность | Ответственность |
 |---|---|---|
-| `manager.py` | `ContextManager`, `ContextLimits`, `SummaryState`, `PreparedContext` | `build_system_prompt`, `prepare` (summary/compact/truncate/drop), кэш сводок по сессиям, `initial_state`/`remember`/`forget` |
-| `contributors.py` | `SkillsContributor`, `MemoryContributor`, `MemoryPolicyContributor`, `LoadSkillTool`, `StaticSection`, `DynamicSection` | секции системного промпта |
+| `manager.py` | `ContextManager`, `ContextLimits`, `SummaryState`, `PreparedContext` | `build_system_prompt`, `build_memory_context`, `prepare` (summary/compact/truncate/drop), кэш сводок по сессиям, `initial_state`/`remember`/`forget` |
+| `contributors.py` | `SkillsContributor`, `MemoryContributor`, `MemoryPolicyContributor`, `LoadSkillTool`, `StaticSection`, `DynamicSection` | секции системного промпта и отдельный блок найденной памяти |
 | `summarizer.py` | `LLMSummarizer`, `SummaryResult`, `render_transcript` | пересказ истории моделью |
 | `tokens.py` | `TokenCounter`, `estimate_tokens`, `raw_text_tokens` | оценка токенов (chars/3 + 4/сообщение) и калибровка по реальному usage |
 
@@ -94,8 +94,9 @@
 
 | Файл | Сущность | Ответственность |
 |---|---|---|
-| `cli.py` | `run_cli`, `console_loop`, `show`, `ConsolePrompter`, `ConsoleApprovalHandler`, `main` | консоль; при наличии Telegram-токена запускает и бота |
-| `commands.py` | `CommandHandler`, `ChatState`, `Prompter` | команды `/help /models /model /default /add_provider /remove_provider /check /new /skill /logs /sandbox` |
+| `cli.py` | `run_cli`, `console_loop`, `ConsoleRenderer`, `ConsolePrompter`, `ConsoleApprovalHandler`, `main` | консоль; единый стиль служебных выводов `[имя] … [/имя]`; при наличии Telegram-токена запускает и бота |
+| `commands.py` | `CommandHandler`, `ChatState`, `Prompter` | команды `/help /models /model /default /add_provider /remove_provider /check /new /skill /logs /usage /show /sandbox` |
+| `display.py` | `OutputCategory`, `OutputFilter`, `parse_switch` | категории системных выводов и их видимость (команда `/show`) |
 | `telegram.py` | `TelegramInterface`, `TelegramPrompter`, `send_text` | бот: обработка сообщений, inline-подтверждения (`approval:` callbacks) |
 | `telegram_smoke.py` | `run`, `main` | проверочный бот (отвечает на `/start`) |
 
@@ -127,6 +128,22 @@
 |---|---|---|
 | `store.py` | `ChromaMemoryStore`, `select_recall_items` | `recall` (embedding + cosine score), `remember`, `forget`, `forget_by_query`, `clear_all`, реиндексация при смене модели, word-recall fallback, лимит записей |
 | `embedder.py` | `Embedder`, `OpenAICompatibleEmbedder` | эмбеддинги через `/v1/embeddings`, префиксы query/document |
+
+## observability — телеметрия
+
+По умолчанию выключена (`ASSISTANT_TRACING_ENABLED=false`); короткие CLI-запуски
+пишут логи и JSONL-трейсы локально. При включении счётчики уходят через OTLP в
+OTel Collector, оттуда — в Prometheus и Grafana; спаны — в Phoenix.
+
+| Файл | Сущность | Ответственность |
+|---|---|---|
+| `config.py` | `ObservabilityConfig` | флаги, endpoint, протокол, сэмплирование, ретенция из env |
+| `provider.py` | `Observability` | настройка `TracerProvider` / `MeterProvider`, `force_flush`, `shutdown` |
+| `sink.py` | `OtelEventSink` | события агента → спаны и метрики (`assistant.llm.tokens`, `assistant.tasks`, `assistant.errors`, `assistant.approvals`, `assistant.tools.calls`) |
+| `metrics.py` | `record_event`, `record_usage` | накопительные счётчики с безопасными метками |
+| `logging.py`, `context.py` | `configure_logging`, `bind_task_context` | корреляция логов по `task_id` / `trace_id` / `span_id` |
+| `sampling.py`, `redaction.py` | адаптивная выборка, `mask_secrets` | конфиденциальность: тексты не попадают в телеметрию по умолчанию |
+| `usage.py` | `UsageStore` | локальный учёт токенов в `.assistant/usage.db` и команда `/usage` |
 
 ## testing — заглушки для тестов
 

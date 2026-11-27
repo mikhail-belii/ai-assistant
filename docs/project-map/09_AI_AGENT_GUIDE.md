@@ -32,6 +32,7 @@
 | Подтверждения/политики | `src/assistant/harness/{approvals,policy}.py` | `core.contracts.approvals`, `core.agent.loop` |
 | История сессий | `src/assistant/harness/sessions.py` | `core.contracts.sessions` |
 | Трейсинг/события | `src/assistant/harness/tracing.py`, `core/contracts/events.py` | `core.runtime`, `interfaces.cli` |
+| Наблюдаемость (метрики/спаны/логи) | `src/assistant/observability/*.py` | `core.agent.loop`, `core.runtime`, `interfaces.*`, Docker-стек в корне репозитория |
 | Сборка (DI) | `src/assistant/app/bootstrap.py` | всё перечисленное выше |
 | Конфигурация | `src/assistant/config.py`, `.env.example` | `app.bootstrap`, `interfaces.*` |
 | Контракты (общий язык) | `src/assistant/core/contracts/*.py` | весь проект (правило: без обратной несовместимости) |

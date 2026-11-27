@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Callable, Coroutine
 from contextlib import asynccontextmanager, suppress
 from uuid import uuid4
 
@@ -13,6 +13,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 from assistant.core.contracts import ApprovalHandler, Decision, RiskLevel, RunFailed, Task, ToolCall
 from assistant.core.runtime import AgentRuntime
 from assistant.interfaces.commands import ChatState, CommandHandler
+from assistant.observability import set_interface
 
 
 async def send_text(bot: Bot, chat_id: int, text: str) -> None:
@@ -76,10 +77,11 @@ class TelegramInterface:
 
     def _message_handler(
         self, runtime: AgentRuntime, state: ChatState
-    ) -> Callable[[Message], Awaitable[None]]:
+    ) -> Callable[[Message], Coroutine[None, None, None]]:
         commands = CommandHandler(runtime)
 
         async def handle(message: Message) -> None:
+            set_interface("telegram")
             text = (message.text or "").strip()
             if not text:
                 return
@@ -91,10 +93,12 @@ class TelegramInterface:
                     await message.answer("Ассистент готов. Отправь поручение или открой /help.")
                 elif name == "/help":
                     await message.answer(
-                        "Команды Telegram: /start, /models, /model, /check, /new.\n"
-                        "Скиллы: /skill <имя> [задача]."
+                        "Команды Telegram: /start, /help, /models, /model, /check, /new, "
+                        "/usage, /show.\n"
+                        "Скиллы: /skill <имя> [задача], "
+                        "например /skill web-research <запрос>."
                     )
-                elif name in {"/models", "/model", "/check", "/new", "/skill"}:
+                elif name in {"/models", "/model", "/check", "/new", "/usage", "/skill", "/show"}:
                     if name == "/new" and not runtime.is_idle():
                         await message.answer("Дождись завершения задач перед очисткой истории.")
                         return
@@ -105,7 +109,9 @@ class TelegramInterface:
                     await message.answer("Команда недоступна в Telegram. Список команд: /help.")
                 return
 
-            task = Task(text=text, session_id=state.session_id, model=state.model)
+            task = Task(
+                text=text, session_id=state.session_id, model=state.model, interface="telegram"
+            )
             self._chats[task.id] = chat_id
             try:
                 handle = await runtime.submit(task)
@@ -129,10 +135,14 @@ class TelegramInterface:
         key = uuid4().hex
         future = asyncio.get_running_loop().create_future()
         self._pending[key] = chat_id, future
-        keyboard = InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="Разрешить", callback_data=f"approval:{key}:yes"),
-            InlineKeyboardButton(text="Отклонить", callback_data=f"approval:{key}:no"),
-        ]])
+        keyboard = InlineKeyboardMarkup(
+            inline_keyboard=[
+                [
+                    InlineKeyboardButton(text="Разрешить", callback_data=f"approval:{key}:yes"),
+                    InlineKeyboardButton(text="Отклонить", callback_data=f"approval:{key}:no"),
+                ]
+            ]
+        )
         message = None
         try:
             details = json.dumps(call.arguments, ensure_ascii=False, indent=2)

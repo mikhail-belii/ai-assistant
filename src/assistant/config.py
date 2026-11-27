@@ -52,10 +52,6 @@ class Settings(BaseSettings):
     memory_embedders_file: Path = Path("embeddings.toml")
     memory_recall_limit: int = 10
     memory_recall_threshold: float = 0.4
-    # Дополнительный «запас» по score в процентных пунктах (10 = 0.10).
-    # Если записей выше threshold меньше пяти, берём ещё те, что не отстают
-    # от лучшего результата больше чем на это значение.
-    memory_near_max_score_window: float = 10.0
     context_compact_after_tokens: int | None = None
     context_max_tokens: int | None = None
     context_keep_recent_steps: int = 2
@@ -77,6 +73,30 @@ class Settings(BaseSettings):
     web_allowed_domains: tuple[str, ...] = ()
     web_blocked_domains: tuple[str, ...] = ()
     web_hidden_terms: tuple[str, ...] = ()
+
+    log_level: str = "WARNING"
+    log_format: Literal["json", "text"] = "text"
+    log_file: Path | None = None
+    tracing_enabled: bool = False
+    trace_endpoint: str = Field(
+        default="http://localhost:6006",
+        validation_alias=AliasChoices(
+            "ASSISTANT_TRACE_ENDPOINT", "PHOENIX_COLLECTOR_ENDPOINT", "trace_endpoint"
+        ),
+    )
+    trace_protocol: Literal["http/protobuf", "grpc"] = "http/protobuf"
+    tracing_sample_rate: float = Field(default=1.0, ge=0.0, le=1.0)
+    trace_capture_content: bool = False
+    trace_capture_chars: int = Field(default=2000, ge=1)
+    phoenix_project_name: str = Field(
+        default="ai-assistant",
+        validation_alias=AliasChoices(
+            "ASSISTANT_PHOENIX_PROJECT_NAME", "PHOENIX_PROJECT_NAME", "phoenix_project_name"
+        ),
+    )
+    trace_retention_days: int = Field(default=14, ge=1)
+    usage_retention_days: int = Field(default=30, ge=1)
+    always_trace_owner: bool = True
 
     @classmethod
     def load(cls, env_file: Path | None = Path(".env"), **overrides: Any) -> Settings:

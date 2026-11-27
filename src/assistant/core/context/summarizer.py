@@ -4,9 +4,16 @@ import json
 from collections.abc import Sequence
 from typing import Protocol
 
+from opentelemetry import trace
 from pydantic import BaseModel, Field
 
 from assistant.core.contracts import GenerationSettings, LLMClient, Message, Usage
+from assistant.observability.attributes import (
+    llm_span_attributes,
+    provider_from_base_url,
+    usage_attributes,
+)
+from assistant.observability.context import bind_call_purpose
 
 SUMMARY_SYSTEM_PROMPT = (
     "Ты помогаешь ИИ-агенту экономить контекст. Тебе дают предыдущую сводку (если она есть) "
@@ -27,6 +34,8 @@ SUMMARY_SYSTEM_PROMPT = (
 class SummaryResult(BaseModel):
     text: str
     usage: Usage = Field(default_factory=Usage)
+    # Поле с дефолтом: старые реализации Summarizer остаются совместимыми.
+    model: str = ""
 
 
 class Summarizer(Protocol):
@@ -40,9 +49,11 @@ class LLMSummarizer:
         settings: GenerationSettings,
         max_words: int = 350,
         max_result_chars: int = 1500,
+        base_url: str = "",
     ) -> None:
         self._client = client
         self._settings = settings
+        self._base_url = base_url
         self._max_words = max_words
         self._max_result_chars = max_result_chars
 
@@ -55,8 +66,23 @@ class LLMSummarizer:
             Message.system(SUMMARY_SYSTEM_PROMPT.format(max_words=self._max_words)),
             Message.user("\n\n".join(parts)),
         ]
-        response = await self._client.complete(request, [], self._settings)
-        return SummaryResult(text=response.message.content.strip(), usage=response.usage)
+        tracer = trace.get_tracer(__name__)
+        attrs = llm_span_attributes(
+            model=self._settings.model,
+            provider=provider_from_base_url(self._base_url),
+            purpose="summary",
+        )
+        with (
+            bind_call_purpose("summary"),
+            tracer.start_as_current_span("llm.generate", attributes=attrs) as span,
+        ):
+            response = await self._client.complete(request, [], self._settings)
+            span.set_attributes(usage_attributes(response.usage))
+            span.set_attribute("gen_ai.response.model", response.model)
+            model = response.model or self._settings.model
+        return SummaryResult(
+            text=response.message.content.strip(), usage=response.usage, model=model
+        )
 
 
 def render_transcript(messages: Sequence[Message], max_result_chars: int = 1500) -> str:

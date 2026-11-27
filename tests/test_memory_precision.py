@@ -90,9 +90,7 @@ class TestRememberToolPrecision:
 
 class TestChromaMemoryStorePrecision:
     @pytest.mark.asyncio
-    async def test_instruction_is_not_embedded_but_survives_roundtrip(
-        self, tmp_path: Path
-    ) -> None:
+    async def test_instruction_is_not_embedded_but_survives_roundtrip(self, tmp_path: Path) -> None:
         store = ChromaMemoryStore(data_dir=tmp_path, embedder=HashEmbedder())
         await store.remember(
             MemoryItem(
@@ -149,46 +147,29 @@ class TestSelectRecallItems:
     def test_takes_everything_above_threshold(self) -> None:
         items = self._items([0.9, 0.8, 0.7, 0.6, 0.5, 0.4])
 
-        selected = select_recall_items(
-            items, limit=10, threshold=0.4, near_max_score_window=10.0
-        )
+        selected = select_recall_items(items, limit=10, threshold=0.4)
 
         assert [item.score for item in selected] == [0.9, 0.8, 0.7, 0.6, 0.5, 0.4]
 
-    def test_adds_near_max_items_when_few_above_threshold(self) -> None:
+    def test_drops_items_below_threshold(self) -> None:
         items = self._items([0.45, 0.42, 0.41, 0.39, 0.37, 0.20])
 
-        selected = select_recall_items(
-            items, limit=10, threshold=0.4, near_max_score_window=10.0
-        )
+        selected = select_recall_items(items, limit=10, threshold=0.4)
 
-        assert [item.score for item in selected] == [0.45, 0.42, 0.41, 0.39, 0.37]
+        assert [item.score for item in selected] == [0.45, 0.42, 0.41]
 
-    def test_no_relaxation_when_nothing_above_threshold(self) -> None:
+    def test_returns_empty_when_nothing_above_threshold(self) -> None:
         items = self._items([0.39, 0.37, 0.35])
 
-        selected = select_recall_items(
-            items, limit=10, threshold=0.4, near_max_score_window=10.0
-        )
+        selected = select_recall_items(items, limit=10, threshold=0.4)
 
         assert selected == []
-
-    def test_does_not_add_items_far_from_max(self) -> None:
-        items = self._items([0.9, 0.85, 0.82, 0.35])
-
-        selected = select_recall_items(
-            items, limit=10, threshold=0.4, near_max_score_window=10.0
-        )
-
-        assert [item.score for item in selected] == [0.9, 0.85, 0.82]
 
     def test_respects_limit_and_deduplicates(self) -> None:
         items = self._items([0.9, 0.8, 0.7, 0.6, 0.5])
         items.append(MemoryItem(id=items[0].id, text="дубль", score=0.95))
 
-        selected = select_recall_items(
-            items, limit=3, threshold=0.4, near_max_score_window=10.0
-        )
+        selected = select_recall_items(items, limit=3, threshold=0.4)
 
         assert [item.text for item in selected] == ["дубль", "факт 1", "факт 2"]
 
@@ -200,7 +181,7 @@ def test_default_recall_settings() -> None:
 
     assert recall_signature.parameters["limit"].default == 10
     assert store_signature.parameters["recall_threshold"].default == 0.4
-    assert store_signature.parameters["near_max_score_window"].default == 10.0
     assert fields["memory_recall_limit"].default == 10
     assert fields["memory_recall_threshold"].default == 0.4
-    assert fields["memory_near_max_score_window"].default == 10.0
+    assert "near_max_score_window" not in store_signature.parameters
+    assert "memory_near_max_score_window" not in fields

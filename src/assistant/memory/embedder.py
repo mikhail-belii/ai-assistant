@@ -2,9 +2,22 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from contextvars import ContextVar
 from typing import cast
 
+from opentelemetry import trace
+
+from assistant.core.contracts import Usage
+from assistant.observability.attributes import (
+    embedding_span_attributes,
+    provider_from_base_url,
+    usage_attributes,
+)
+from assistant.observability.context import current_context
+from assistant.observability.metrics import record_usage
+
 logger = logging.getLogger(__name__)
+_EMBED_PURPOSE: ContextVar[str] = ContextVar("assistant_embedding_purpose", default="embedding")
 
 
 class Embedder:
@@ -14,6 +27,9 @@ class Embedder:
     которые требуют некоторые модели (например, ``nomic-embed-text`` или E5).
     Для моделей без инструкций префиксы пустые.
     """
+
+    # Заполняется адаптером после вызова API; публичный контракт не меняется.
+    last_usage: Usage
 
     @property
     def signature(self) -> str:
@@ -53,6 +69,7 @@ class OpenAICompatibleEmbedder(Embedder):
         self._timeout = timeout
         self._query_prefix = query_prefix
         self._document_prefix = document_prefix
+        self.last_usage = Usage()
 
     @property
     def signature(self) -> str:
@@ -62,55 +79,105 @@ class OpenAICompatibleEmbedder(Embedder):
         )
 
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        return await self._embed(texts)
+
+    def _record_usage(self, payload: object, span: trace.Span) -> None:
+        if not isinstance(payload, dict):
+            return
+        payload_map = cast(dict[str, object], payload)
+        raw_usage_obj = payload_map.get("usage")
+        if not isinstance(raw_usage_obj, dict):
+            return
+        raw_usage = cast(dict[str, object], raw_usage_obj)
+        raw_input = raw_usage.get("prompt_tokens", raw_usage.get("input_tokens"))
+        raw_output = raw_usage.get("output_tokens", 0)
+        self.last_usage = Usage(
+            input_tokens=raw_input if isinstance(raw_input, int) else 0,
+            output_tokens=raw_output if isinstance(raw_output, int) else 0,
+        )
+        provider = provider_from_base_url(self._base_url)
+        purpose = _EMBED_PURPOSE.get()
+        span.set_attributes(usage_attributes(self.last_usage))
+        context = current_context()
+        record_usage(
+            task_id=context.task_id or "embedding",
+            usage=self.last_usage,
+            model=self._model,
+            provider=provider,
+            purpose=purpose,
+            source=context.source or "owner",
+            interface=context.interface or "cli",
+        )
+
+    async def _embed(self, texts: Sequence[str]) -> list[list[float]]:
         import httpx
 
         if not texts:
             return []
 
-        url = self._base_url + "/v1/embeddings"
-        async with httpx.AsyncClient(timeout=self._timeout) as client:
-            resp = await client.post(
-                url,
-                headers={"Authorization": f"Bearer {self._api_key}"},
-                json={"model": self._model, "input": list(texts)},
-            )
-            resp.raise_for_status()
-            raw_data: object = resp.json().get("data", [])
-
-        # OpenAI API returns {"data": [{"index": 0, "embedding": [...]}, ...]}.
-        items = cast(list[object], raw_data) if isinstance(raw_data, list) else []
-        by_index: dict[int, list[float]] = {}
-        ordered: list[list[float]] = []
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            entry = cast(dict[str, object], item)
-            raw_embedding = entry.get("embedding")
-            vector = cast(list[float], raw_embedding) if isinstance(raw_embedding, list) else []
-            ordered.append(vector)
-            index = entry.get("index")
-            if isinstance(index, int):
-                by_index[index] = vector
-
-        if len(by_index) == len(texts):
-            results = [by_index[index] for index in range(len(texts))]
-        else:
-            # Некоторые совместимые API не возвращают index — доверяем порядку.
-            results = ordered
-            if len(results) != len(texts):
-                logger.warning(
-                    "Embedding API вернул %d векторов на %d текстов", len(results), len(texts)
+        purpose = _EMBED_PURPOSE.get()
+        tracer = trace.get_tracer(__name__)
+        attrs = embedding_span_attributes(
+            model=self._model,
+            provider=provider_from_base_url(self._base_url),
+            purpose=purpose,
+        )
+        with tracer.start_as_current_span("assistant.embedding", attributes=attrs) as span:
+            url = self._base_url + "/v1/embeddings"
+            async with httpx.AsyncClient(timeout=self._timeout) as client:
+                resp = await client.post(
+                    url,
+                    headers={"Authorization": f"Bearer {self._api_key}"},
+                    json={"model": self._model, "input": list(texts)},
                 )
-                results = (results + [[] for _ in texts])[: len(texts)]
+                resp.raise_for_status()
+                payload: object = resp.json()
+            self._record_usage(payload, span)
+            payload_map = cast(dict[str, object], payload) if isinstance(payload, dict) else {}
+            raw_data = payload_map.get("data", [])
 
-        for text, vector in zip(texts, results, strict=True):
-            if not vector:
-                logger.warning("API returned empty embedding for text: '%s'", text[:50])
-        return results
+            # OpenAI API returns {"data": [{"index": 0, "embedding": [...]}, ...]}.
+            items = cast(list[object], raw_data) if isinstance(raw_data, list) else []
+            by_index: dict[int, list[float]] = {}
+            ordered: list[list[float]] = []
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                entry = cast(dict[str, object], item)
+                raw_embedding = entry.get("embedding")
+                vector = cast(list[float], raw_embedding) if isinstance(raw_embedding, list) else []
+                ordered.append(vector)
+                index = entry.get("index")
+                if isinstance(index, int):
+                    by_index[index] = vector
+
+            if len(by_index) == len(texts):
+                results = [by_index[index] for index in range(len(texts))]
+            else:
+                # Некоторые совместимые API не возвращают index — доверяем порядку.
+                results = ordered
+                if len(results) != len(texts):
+                    logger.warning(
+                        "Embedding API вернул %d векторов на %d текстов", len(results), len(texts)
+                    )
+                    results = (results + [[] for _ in texts])[: len(texts)]
+
+            for text, vector in zip(texts, results, strict=True):
+                if not vector:
+                    logger.warning("API returned empty embedding for text: '%s'", text[:50])
+            return results
 
     async def embed_query(self, text: str) -> list[float]:
-        vectors = await self.embed([self._query_prefix + text])
+        token = _EMBED_PURPOSE.set("query")
+        try:
+            vectors = await self.embed([self._query_prefix + text])
+        finally:
+            _EMBED_PURPOSE.reset(token)
         return vectors[0] if vectors else []
 
     async def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
-        return await self.embed([self._document_prefix + text for text in texts])
+        token = _EMBED_PURPOSE.set("documents")
+        try:
+            return await self.embed([self._document_prefix + text for text in texts])
+        finally:
+            _EMBED_PURPOSE.reset(token)

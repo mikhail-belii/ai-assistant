@@ -128,12 +128,14 @@ async def test_memory_plugin_adds_memory_section(tmp_path: Path) -> None:
     async with runtime:
         await (await runtime.submit(Task(text="Какие ответы любит владелец?"))).result()
 
-    system = llm.requests[0].messages[0].content
+    messages = llm.requests[0].messages
+    system = messages[0].content
     assert "## Долговременная память" in system
     assert "проактивно" in system or "без просьбы" in system
-    assert system.index("## Долговременная память") < system.index("## Что ты помнишь")
-    assert "## Что ты помнишь" in system
-    assert "краткие ответы" in system
+    assert "## Что ты помнишь" not in system
+    assert [message.role for message in messages] == ["system", "system", "user"]
+    assert "## Что ты помнишь" in messages[1].content
+    assert "краткие ответы" in messages[1].content
     assert "load_skill" not in [t.name for t in llm.requests[0].tools]
 
 

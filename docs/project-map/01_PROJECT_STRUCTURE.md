@@ -67,7 +67,8 @@ src/assistant/
 ├── interfaces/           # UI: консоль и Telegram
 │   ├── __init__.py       # → ChatState, CommandHandler, Prompter, WizardCancelled
 │   ├── cli.py            # консольный клиент (run_cli, console_loop, main)
-│   ├── commands.py       # CommandHandler — команды /help /models /model ... 
+│   ├── commands.py       # CommandHandler — команды /help /models /model /show ...
+│   ├── display.py        # OutputCategory, OutputFilter — категории системных выводов
 │   ├── telegram.py       # TelegramInterface — бот, inline-подтверждения
 │   └── telegram_smoke.py # проверочный Telegram-бот
 │
@@ -90,6 +91,19 @@ src/assistant/
 │   ├── store.py          # ChromaMemoryStore — векторная память
 │   └── embedder.py       # Embedder (база), OpenAICompatibleEmbedder
 │
+├── observability/        # телеметрия: OTel-спаны/метрики, логи, учёт токенов
+│   ├── __init__.py       # → Observability, ObservabilityConfig, configure_logging
+│   ├── attributes.py     # атрибуты LLM-спанов, provider по base_url
+│   ├── config.py         # ObservabilityConfig из переменных окружения
+│   ├── context.py        # task_id / trace_id / span_id в контексте логирования
+│   ├── logging.py        # текстовые и JSON-логи
+│   ├── metrics.py        # счётчики токенов, задач, ошибок, подтверждений, инструментов
+│   ├── provider.py       # TracerProvider / MeterProvider, OTLP/HTTP или gRPC
+│   ├── redaction.py      # маскировка секретов
+│   ├── sampling.py       # адаптивная выборка трейсов
+│   ├── sink.py           # события агента → спаны и метрики
+│   └── usage.py          # локальный SQLite-учёт токенов
+│
 └── testing/
     ├── __init__.py       # → заглушки для тестов
     └── fakes.py          # FakeLLMClient, EchoTool, InMemoryMemoryStore, ...
@@ -109,7 +123,9 @@ tests/                    # тесты (pytest, asyncio auto)
 │                         # test_cancellation
 ├── harness/              # test_policy, test_approvals, test_tracing, test_sessions, test_sandbox
 ├── app/                  # test_bootstrap
-└── interfaces/           # test_commands, test_telegram
+├── interfaces/           # test_cli, test_commands, test_telegram
+└── observability/        # test_lifecycle, test_logging, test_redaction, test_retention,
+                          # test_sampling, test_spans, test_tool_metrics, test_usage
 ```
 
 ## Конвенция импортов

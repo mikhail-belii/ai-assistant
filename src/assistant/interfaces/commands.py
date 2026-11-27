@@ -3,7 +3,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
 
@@ -20,6 +21,8 @@ from assistant.core.models import (
 )
 from assistant.core.runtime import AgentRuntime
 from assistant.harness import DockerSandbox
+from assistant.interfaces.display import OutputCategory, OutputFilter, parse_switch
+from assistant.observability.usage import get_usage_store
 from assistant.skills.invocation import skill_request, web_research_query
 
 DEFAULT_BASE_URL = "http://localhost:11434/v1"
@@ -40,6 +43,7 @@ class Prompter(Protocol):
 class ChatState:
     session_id: str
     model: str | None = None
+    outputs: OutputFilter = field(default_factory=OutputFilter)
 
 
 class WizardCancelled(Exception):
@@ -63,6 +67,8 @@ class CommandHandler:
             "/new": (self._new, "очистить историю этого чата"),
             "/skill": (self._skill_help, "вызвать скилл: /skill <имя> [задача]"),
             "/logs": (self._logs, "уровень видимости логов: /logs [debug/info/warning/error]"),
+            "/usage": (self._usage, "учёт токенов за today/7d: /usage [today|7d]"),
+            "/show": (self._show, "видимость системных выводов: /show [категория] [on|off]"),
             "/sandbox": (self._sandbox, "песочница: образ Docker: /sandbox [образ|check|suggest]"),
         }
 
@@ -170,6 +176,66 @@ class CommandHandler:
         logging.root.setLevel(level)
         await io.say(f"Уровень логирования изменён на {level_name.lower()}")
 
+    async def _show(self, argument: str, state: ChatState, io: Prompter) -> None:
+        parts = argument.lower().split()
+        if not parts:
+            await io.say(state.outputs.describe())
+            return
+        if len(parts) > 2:
+            await io.say("Использование: /show [категория] [on|off]")
+            return
+        enabled = parse_switch(parts[1]) if len(parts) == 2 else None
+        if len(parts) == 2 and enabled is None:
+            await io.say(f"Некорректное значение '{parts[1]}'. Используй on или off.")
+            return
+        if parts[0] == "all":
+            if enabled is None:
+                await io.say("Укажи on или off: /show all off")
+                return
+            state.outputs.set_all(enabled)
+            await io.say(f"Все системные выводы: {'включены' if enabled else 'выключены'}.")
+            return
+        try:
+            category = OutputCategory(parts[0])
+        except ValueError:
+            names = ", ".join(item.value for item in OutputCategory)
+            await io.say(f"Неизвестная категория '{parts[0]}'. Категории: {names}")
+            return
+        if enabled is None:
+            enabled = state.outputs.toggle(category)
+        else:
+            state.outputs.set(category, enabled)
+        await io.say(f"{category.value}: {'включено' if enabled else 'выключено'}.")
+
+    async def _usage(self, argument: str, state: ChatState, io: Prompter) -> None:
+        del state
+        store = get_usage_store()
+        if store is None:
+            await io.say("Локальный учёт токенов не подключён.")
+            return
+        period = argument.lower() or "today"
+        days = 7 if period in {"7d", "week", "неделя"} else 1
+        now = datetime.now(UTC)
+        since = (now - timedelta(days=days)).replace(hour=0, minute=0, second=0, microsecond=0)
+        totals = store.totals_since(since)
+        if not totals.events:
+            await io.say(f"За период {period} записей о токенах нет.")
+            return
+        lines = [
+            f"Токены за {period}: {totals.tokens} "
+            f"(input {totals.input_tokens}, output {totals.output_tokens}, "
+            f"cache {totals.cached_tokens}; {totals.events} запросов)",
+        ]
+        by_purpose = store.tokens_by_purpose_since(since)
+        if by_purpose:
+            parts = ", ".join(f"{name} {tokens}" for name, tokens in sorted(by_purpose.items()))
+            lines.append(f"По назначению: {parts}")
+        top = store.top_tasks_since(since)
+        if top:
+            tasks = ", ".join(f"{task_id} {tokens}" for task_id, tokens in top)
+            lines.append(f"Задачи с наибольшим расходом токенов: {tasks}")
+        await io.say("\n".join(lines))
+
     async def _sandbox(self, argument: str, state: ChatState, io: Prompter) -> None:
         if argument.startswith("check"):
             await self._sandbox_check(argument.partition(" ")[2].strip(), io)
@@ -230,9 +296,7 @@ class CommandHandler:
             await io.say("Модель не вернула имя образа.")
             return
         sandbox.image = image
-        await io.say(
-            f"Предложен образ: {image}. Проверьте: /sandbox check"
-        )
+        await io.say(f"Предложен образ: {image}. Проверьте: /sandbox check")
 
     async def _sandbox_check(self, image: str, io: Prompter) -> None:
         sandbox = self._runtime.agent.sandbox

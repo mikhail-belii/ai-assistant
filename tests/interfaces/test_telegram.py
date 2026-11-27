@@ -39,11 +39,13 @@ async def test_telegram_denial_and_history_shared_with_cli(tmp_path: Path) -> No
     bot.send_message = AsyncMock(side_effect=send)
     telegram = TelegramInterface(bot, owner_id=42, console_approval=console)
     tool = DangerousEchoTool()
-    llm = FakeLLMClient([
-        reply_tool_calls(call(tool.name, text="Маяк")),
-        reply_text("Действие отклонено"),
-        reply_text("Маяк"),
-    ])
+    llm = FakeLLMClient(
+        [
+            reply_tool_calls(call(tool.name, text="Маяк")),
+            reply_text("Действие отклонено"),
+            reply_text("Маяк"),
+        ]
+    )
     runtime = await build_runtime(
         Settings.load(None, workdir=tmp_path, memory_enabled=False),
         Plugins(llm=llm, owner_approval=telegram, tool_providers=[StaticToolProvider([tool])]),

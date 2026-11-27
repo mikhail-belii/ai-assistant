@@ -52,6 +52,7 @@ class PreparedContext:
     summarized_messages: int = 0
     method: CompactionMethod | None = None
     summary_usage: Usage = field(default_factory=Usage)
+    summary_model: str = ""
 
     @property
     def changed(self) -> bool:
@@ -71,8 +72,11 @@ class ContextManager:
         contributors: Iterable[ContextContributor] = (),
         limits: ContextLimits | None = None,
         counter: TokenCounter | None = None,
+        *,
+        memory_contributors: Iterable[ContextContributor] = (),
     ) -> None:
         self._contributors = list(contributors)
+        self._memory_contributors = list(memory_contributors)
         self._limits = limits or ContextLimits()
         self._counter = counter or TokenCounter()
         self._session_summaries: dict[str, _CachedSummary] = {}
@@ -88,19 +92,36 @@ class ContextManager:
     def add_contributor(self, contributor: ContextContributor) -> None:
         self._contributors.append(contributor)
 
+    def add_memory_contributor(self, contributor: ContextContributor) -> None:
+        """Добавить источник динамической памяти, отдельный от системного промпта."""
+        self._memory_contributors.append(contributor)
+
     async def build_system_prompt(self, base: str, task: Task) -> str:
         sections = [base.strip()]
         for contributor in self._contributors:
-            try:
-                section = await contributor.contribute(task)
-            except Exception:
-                logger.exception(
-                    "Источник контекста %s упал, раздел пропущен", type(contributor).__name__
-                )
-                continue
-            if section and section.strip():
-                sections.append(section.strip())
+            section = await self._contribute(contributor, task)
+            if section:
+                sections.append(section)
         return "\n\n".join(sections)
+
+    async def build_memory_context(self, task: Task) -> str:
+        """Собрать найденные воспоминания в отдельный блок для задачи."""
+        sections: list[str] = []
+        for contributor in self._memory_contributors:
+            section = await self._contribute(contributor, task)
+            if section:
+                sections.append(section)
+        return "\n\n".join(sections)
+
+    async def _contribute(self, contributor: ContextContributor, task: Task) -> str | None:
+        try:
+            section = await contributor.contribute(task)
+        except Exception:
+            logger.exception(
+                "Источник контекста %s упал, раздел пропущен", type(contributor).__name__
+            )
+            return None
+        return section.strip() if section and section.strip() else None
 
     def initial_state(self, session_id: str, history: Sequence[Message]) -> SummaryState:
         cached = self._session_summaries.get(session_id)
@@ -143,6 +164,7 @@ class ContextManager:
         method: CompactionMethod | None = None
         summarized = compacted = dropped = 0
         summary_usage = Usage()
+        summary_model = ""
 
         over_soft = limits.compact_after_tokens is not None and before > limits.compact_after_tokens
         if over_soft and summarizer is not None:
@@ -155,6 +177,7 @@ class ContextManager:
                     logger.exception("Не удалось пересказать историю, применяю обрезку")
                 else:
                     summary_usage = result.usage
+                    summary_model = result.model
                     if result.text:
                         state.text, state.covered = result.text, cut
                         summarized = cut - start
@@ -191,6 +214,7 @@ class ContextManager:
             summarized_messages=summarized,
             method=method,
             summary_usage=summary_usage,
+            summary_model=summary_model,
         )
 
 

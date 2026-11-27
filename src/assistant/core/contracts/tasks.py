@@ -20,3 +20,5 @@ class Task(BaseModel):
     session_id: str = "default"
     budget: Budget = Field(default_factory=Budget)
     model: str | None = None
+    # Канал, из которого пришла задача; добавлено с дефолтом для обратной совместимости.
+    interface: str = "cli"

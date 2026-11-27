@@ -5,6 +5,7 @@ from assistant.core.context import (
     COMPACTED_MARKER,
     ContextLimits,
     ContextManager,
+    MemoryContributor,
     MemoryPolicyContributor,
     StaticSection,
     estimate_tokens,
@@ -12,6 +13,7 @@ from assistant.core.context import (
 from assistant.core.contracts import (
     ContextCompacted,
     GenerationSettings,
+    MemoryItem,
     Message,
     RunFinished,
     RunStarted,
@@ -19,7 +21,14 @@ from assistant.core.contracts import (
     ToolCall,
 )
 from assistant.core.tools import ToolRegistry
-from assistant.testing import EchoTool, FakeLLMClient, call, reply_text, reply_tool_calls
+from assistant.testing import (
+    EchoTool,
+    FakeLLMClient,
+    InMemoryMemoryStore,
+    call,
+    reply_text,
+    reply_tool_calls,
+)
 
 BIG = "x" * 3000
 
@@ -68,6 +77,40 @@ async def test_memory_policy_is_present_without_saved_items() -> None:
     assert "preference" in prompt
     assert "error" in prompt
     assert "без просьбы" in prompt
+    assert "Пример:" not in prompt
+    assert len(prompt) < 1200
+
+
+async def test_recalled_memory_is_built_separately_from_system_prompt() -> None:
+    store = InMemoryMemoryStore(
+        [MemoryItem(text="Владелец просит отвечать коротко", tags=["стиль"])]
+    )
+    manager = ContextManager(
+        [MemoryPolicyContributor(), StaticSection("## Не память")],
+        memory_contributors=[MemoryContributor(store)],
+    )
+    task = Task(text="как отвечать")
+
+    prompt = await manager.build_system_prompt("База", task)
+    memory = await manager.build_memory_context(task)
+
+    assert "## Долговременная память" in prompt
+    assert "## Что ты помнишь" not in prompt
+    assert "отвечать коротко" not in prompt
+    assert "## Что ты помнишь" in memory
+    assert "Сведения из долговременной памяти" not in memory
+    assert "score=" not in memory
+    assert "отвечать коротко" in memory
+
+
+async def test_broken_memory_contributor_does_not_break_prompt() -> None:
+    manager = ContextManager(memory_contributors=[BrokenSection()])
+
+    prompt = await manager.build_system_prompt("База", Task(text="x"))
+    memory = await manager.build_memory_context(Task(text="x"))
+
+    assert prompt == "База"
+    assert memory == ""
 
 
 async def test_small_context_is_untouched() -> None:
