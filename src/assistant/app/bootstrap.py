@@ -105,6 +105,15 @@ def default_system_prompt(workdir: Path) -> str:
     )
 
 
+def project_prompt(base: str, workdir: Path) -> str:
+    instructions = workdir / "AGENTS.md"
+    if instructions.is_file() and instructions.resolve().is_relative_to(workdir.resolve()):
+        body = instructions.read_text(encoding="utf-8-sig").strip()
+        if body:
+            return f"{base}\n\n## AGENTS.md\n{body}"
+    return base
+
+
 async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> AgentRuntime:
     plugins = plugins or Plugins()
     workdir = settings.resolved_workdir()
@@ -196,7 +205,9 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
 
     agent = Agent(
         tools=tools,
-        system_prompt=settings.system_prompt or default_system_prompt(workdir),
+        system_prompt=project_prompt(
+            settings.system_prompt or default_system_prompt(workdir), workdir
+        ),
         workdir=workdir,
         gate=ApprovalGate(
             policies=plugins.policies,
