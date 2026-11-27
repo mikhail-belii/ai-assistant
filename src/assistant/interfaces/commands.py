@@ -16,7 +16,7 @@ from assistant.core.models import (
     generate_secret_key,
 )
 from assistant.core.runtime import AgentRuntime
-from assistant.skills.invocation import web_research_query
+from assistant.skills.invocation import skill_request, web_research_query
 
 DEFAULT_BASE_URL = "http://localhost:11434/v1"
 DEFAULT_CONTEXT_WINDOW = 8192
@@ -57,7 +57,7 @@ class CommandHandler:
             "/remove_provider": (self._remove_provider, "удалить добавленную модель"),
             "/check": (self._check, "проверить, что модель отвечает: /check <имя>"),
             "/new": (self._new, "очистить историю этого чата"),
-            "/skill": (self._skill_help, "проверить информацию: /skill web-research <запрос>"),
+            "/skill": (self._skill_help, "вызвать скилл: /skill <имя> [задача]"),
             "/logs": (self._logs, "уровень видимости логов: /logs [debug/info/warning/error]"),
         }
 
@@ -67,6 +67,9 @@ class CommandHandler:
 
     @staticmethod
     def is_command(text: str) -> bool:
+        request = skill_request(text)
+        if request and request[0] and request[0] != "web-research":
+            return False
         return text.strip().startswith("/") and web_research_query(text) is None
 
     async def handle(self, text: str, state: ChatState, io: Prompter) -> None:
@@ -93,7 +96,9 @@ class CommandHandler:
         await io.say("\n".join(lines))
 
     async def _skill_help(self, argument: str, state: ChatState, io: Prompter) -> None:
-        await io.say("Использование: /skill web-research <публичный запрос до 400 символов>")
+        await io.say(
+            "Использование: /skill <имя> [задача]. Для web-research нужен запрос до 400 символов."
+        )
 
     async def _models(self, argument: str, state: ChatState, io: Prompter) -> None:
         infos = self.registry.profiles()
