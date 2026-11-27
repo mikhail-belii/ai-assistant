@@ -92,7 +92,7 @@ class TelegramInterface:
                 elif name == "/help":
                     await message.answer(
                         "Команды Telegram: /start, /models, /model, /check, /new.\n"
-                        "Веб-поиск: /skill web-research <запрос>."
+                        "Скиллы: /skill <имя> [задача]."
                     )
                 elif name in {"/models", "/model", "/check", "/new", "/skill"}:
                     if name == "/new" and not runtime.is_idle():

@@ -108,6 +108,8 @@ class SkillsContributor:
         request = skill_request(task.text)
         if request is not None and any(skill.name == request[0] for skill in skills):
             lines.extend(("", f"## Вызванный скилл: {request[0]}", self._catalog.load(request[0])))
+        elif request is not None:
+            lines.append("Запрошенный скилл отсутствует. Сообщи об этом и перечисли доступные.")
         return "\n".join(lines)
 
 
