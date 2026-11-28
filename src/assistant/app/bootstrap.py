@@ -5,6 +5,7 @@ import os
 import platform
 import sys
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 from uuid import uuid4
@@ -15,6 +16,7 @@ from assistant.config import Settings
 from assistant.core.agent import Agent
 from assistant.core.context import (
     ContextManager,
+    DynamicSection,
     LoadSkillTool,
     MemoryContributor,
     MemoryPolicyContributor,
@@ -56,6 +58,7 @@ from assistant.harness import (
 from assistant.harness.sandbox_settings import load_image
 from assistant.observability import Observability, ObservabilityConfig, OtelEventSink
 from assistant.observability.usage import configure_usage_store
+from assistant.reminders import Channel, ReminderDelivery, ReminderService, ReminderStore
 from assistant.skills import DirectorySkillCatalog
 from assistant.skills.invocation import web_research_query
 from assistant.tools_builtin import (
@@ -65,6 +68,11 @@ from assistant.tools_builtin import (
     ReadFileTool,
     RememberTool,
     RunCommandTool,
+)
+from assistant.tools_builtin.reminders import (
+    CancelReminderTool,
+    CreateReminderTool,
+    ListRemindersTool,
 )
 from assistant.tools_builtin.web import WebReadTool, WebSearchTool
 from assistant.tools_builtin.web_safety import WebSafetyPolicy
@@ -88,6 +96,9 @@ class Plugins:
     memory_store: MemoryStore | None = None
     context_contributors: list[ContextContributor] = field(default_factory=list[ContextContributor])
     observability: Observability | None = None
+    reminder_deliveries: dict[Channel, ReminderDelivery] = field(
+        default_factory=dict[Channel, ReminderDelivery]
+    )
 
 
 def default_system_prompt(workdir: Path) -> str:
@@ -173,6 +184,7 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
             plugins.memory_store = memory_store
 
     providers: list[ToolProvider] = []
+    reminders: ReminderService | None = None
     web_safety = WebSafetyPolicy(
         profile=settings.web_profile,
         allowed_domains=settings.web_allowed_domains,
@@ -187,6 +199,19 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
             WebSearchTool(web_safety),
             WebReadTool(web_safety),
         ]
+        if plugins.reminder_deliveries:
+            reminders = ReminderService(
+                ReminderStore(data_dir / "reminders.db"),
+                plugins.reminder_deliveries,
+                settings.reminder_timezone,
+            )
+            tools_list.extend(
+                [
+                    CreateReminderTool(reminders),
+                    ListRemindersTool(reminders),
+                    CancelReminderTool(reminders),
+                ]
+            )
         if memory_store is not None:
             tools_list.append(RememberTool(memory_store))  # type: ignore[arg-type]
             tools_list.append(ForgetTool(memory_store))  # type: ignore[arg-type]
@@ -215,7 +240,7 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
             autonomous_handler=plugins.autonomous_approval,
         ),
         sandbox=build_sandbox(settings, workdir, data_dir),
-        context=build_context(settings, plugins, catalog),
+        context=build_context(settings, plugins, catalog, reminders=reminders),
         models=models,
         summarize=settings.context_summarize,
         summary_model=settings.context_summary_model,
@@ -241,6 +266,7 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
         sinks=sinks,
         models=models,
         observability=observability,
+        reminders=reminders,
     )
 
 
@@ -322,13 +348,32 @@ def legacy_profile(settings: Settings) -> ModelProfile:
 
 
 def build_context(
-    settings: Settings, plugins: Plugins, catalog: SkillCatalog | None
+    settings: Settings,
+    plugins: Plugins,
+    catalog: SkillCatalog | None,
+    reminders: ReminderService | None = None,
 ) -> ContextManager:
     contributors: list[ContextContributor] = []
     if catalog is not None:
         contributors.append(SkillsContributor(catalog))
     contributors.extend(plugins.context_contributors)
     memory_contributors: list[ContextContributor] = []
+    if reminders is not None:
+
+        def reminder_context(task: Task) -> str:
+            now = datetime.now(reminders.timezone).isoformat(timespec="seconds")
+            channels = ", ".join(reminders.deliveries)
+            return (
+                "## Напоминания\n"
+                f"Текущее время: {now} ({reminders.timezone.key}). "
+                f"Доступные каналы: {channels}. "
+                "Создавай напоминание по явной просьбе владельца. "
+                "Если время или шаг повторения неясны, уточни их. "
+                "Если владелец не указал канал, не передавай channel: инструмент "
+                "выберет канал исходного сообщения. Для Telegram и консоли передай channel=both."
+            )
+
+        contributors.append(DynamicSection(reminder_context))
     if plugins.memory_store is not None:
         # Политика — часть статических правил; найденные факты — динамический контекст.
         contributors.append(MemoryPolicyContributor())

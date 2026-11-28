@@ -96,6 +96,12 @@ CREATE TABLE registry_settings (
 Реализация: `harness/tracing.py::JsonlTracer`. Каждая строка — JSON одного
 `AgentEvent` (сериализация `AGENT_EVENT_ADAPTER`). Чтение — `read_trace(path)`.
 
+### 5. `reminders.db` — напоминания (SQLite)
+
+`reminders.py::ReminderStore` хранит отдельную запись на канал доставки.
+Общий `group_id` объединяет записи одного напоминания для показа и отмены.
+Срок следующего уведомления и повторные попытки сохраняются для каждого канала.
+
 ## Локальная конфигурация
 
 | Файл | Назначение |

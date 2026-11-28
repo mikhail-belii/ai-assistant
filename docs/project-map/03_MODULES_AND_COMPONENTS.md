@@ -90,6 +90,9 @@
 `ContextManager`, `web_safety`) → `SqliteSessionStore` + `JsonlTracer` →
 `AgentRuntime`.
 
+Если интерфейс передал каналы доставки, сборка регистрирует инструменты
+напоминаний и подключает `ReminderService` к жизненному циклу рантайма.
+
 ## interfaces — UI
 
 | Файл | Сущность | Ответственность |
@@ -112,6 +115,8 @@
 | `clear_all` | `memory.py` | DANGEROUS | очистить всю память (подтверждение фразой) |
 | `web_search` | `web.py` | SAFE | поиск через Bing RSS + Mwmbl |
 | `web_read` | `web.py` | SAFE | чтение страниц, извлечение фрагментов |
+| `create_reminder`, `cancel_reminder` | `reminders.py` | WRITE | поставить или отменить напоминание владельца |
+| `list_reminders` | `reminders.py` | SAFE | получить активные напоминания владельца |
 | — | `web_pages.py` | — | `read_page`, `WebPage`, HTML-парсер, SSRF-защита |
 | — | `web_safety.py` | — | `WebSafetyPolicy`: профили, домены, скрытие секретов |
 

@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     secret_key: SecretStr | None = None
     telegram_bot_token: SecretStr | None = None
     telegram_owner_id: int | None = None
+    reminder_timezone: str = "Asia/Tomsk"
     env_file_path: Path | None = Path(".env")
 
     workdir: Path = Path(".")

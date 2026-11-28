@@ -33,8 +33,9 @@ from assistant.core.contracts import (
 from assistant.core.runtime import AgentRuntime
 from assistant.interfaces.commands import ChatState, CommandHandler
 from assistant.interfaces.display import OutputCategory, OutputFilter
-from assistant.interfaces.telegram import TelegramInterface
+from assistant.interfaces.telegram import TelegramInterface, send_text
 from assistant.observability import configure_logging, set_interface
+from assistant.reminders import Channel, ReminderDelivery
 
 CLI_SESSION_ID = "console"
 YES = {"y", "yes", "д", "да"}
@@ -254,21 +255,39 @@ async def run_cli(env_file: Path = Path(".env")) -> None:
     settings = Settings.load(env_file)
     set_interface("cli")
     console_approval = ConsoleApprovalHandler()
+    deliveries: dict[Channel, ReminderDelivery] = {
+        "console": ReminderDelivery("console", show_reminder)
+    }
     secret = settings.telegram_bot_token
     token = secret.get_secret_value().strip() if secret is not None else ""
     if token:
-        if settings.telegram_owner_id is None or settings.telegram_owner_id <= 0:
+        owner_id = settings.telegram_owner_id
+        if owner_id is None or owner_id <= 0:
             raise SystemExit("Укажи числовой ASSISTANT_TELEGRAM_OWNER_ID в .env.")
         async with Bot(token) as bot:
-            telegram = TelegramInterface(bot, settings.telegram_owner_id, console_approval)
-            runtime = await build_runtime(settings, Plugins(owner_approval=telegram))
+
+            async def notify_telegram(text: str) -> None:
+                await send_text(bot, owner_id, text)
+
+            deliveries["telegram"] = ReminderDelivery(f"telegram:{owner_id}", notify_telegram)
+            telegram = TelegramInterface(bot, owner_id, console_approval)
+            runtime = await build_runtime(
+                settings, Plugins(owner_approval=telegram, reminder_deliveries=deliveries)
+            )
             async with runtime, telegram.polling(runtime, CLI_SESSION_ID):
                 await console_loop(runtime)
         return
 
-    runtime = await build_runtime(settings, Plugins(owner_approval=console_approval))
+    runtime = await build_runtime(
+        settings, Plugins(owner_approval=console_approval, reminder_deliveries=deliveries)
+    )
     async with runtime:
         await console_loop(runtime)
+
+
+async def show_reminder(text: str) -> None:
+    safe_text = "".join(char for char in text if char.isprintable() or char == "\n")
+    await asyncio.to_thread(print, f"\n{safe_text}\n", flush=True)
 
 
 async def console_loop(runtime: AgentRuntime) -> None:

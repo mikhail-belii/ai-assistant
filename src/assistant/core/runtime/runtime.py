@@ -32,6 +32,7 @@ from assistant.observability.context import bind_task_context
 
 if TYPE_CHECKING:
     from assistant.observability import Observability
+    from assistant.reminders import ReminderService
 
 logger = logging.getLogger(__name__)
 
@@ -88,10 +89,12 @@ class AgentRuntime:
         sinks: Iterable[EventSink] = (),
         models: ModelRegistry | None = None,
         observability: Observability | None = None,
+        reminders: ReminderService | None = None,
     ) -> None:
         self._agent = agent
         self._models = models
         self._observability = observability
+        self._reminders = reminders
         self._sessions = sessions
         self._sinks = list(sinks)
         self._owner_queue: deque[_Job] = deque()
@@ -132,6 +135,8 @@ class AgentRuntime:
         if self._worker is None:
             self._closing = False
             self._worker = asyncio.create_task(self._work(), name="agent-runtime")
+            if self._reminders is not None:
+                self._reminders.start()
 
     async def stop(self, timeout_s: float = 10.0) -> None:
         self._closing = True
@@ -150,6 +155,8 @@ class AgentRuntime:
             self._worker.cancel()
             await asyncio.gather(self._worker, return_exceptions=True)
             self._worker = None
+        if self._reminders is not None:
+            await self._reminders.stop()
         if self._observability is not None:
             self._observability.shutdown()
 

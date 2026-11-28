@@ -28,6 +28,8 @@ flowchart TB
     end
 
     runtime -->|"события"| sinks["EventSink<br/>JsonlTracer, отчёты, бот"]
+    runtime -->|"запуск и остановка"| reminders["ReminderService<br/>расписание в SQLite"]
+    reminders -->|"уведомление"| owner
     sinks -->|"при включении"| otel["Observability<br/>OTel: спаны, метрики, логи"]
     otel --> collector["OTel Collector"]
     collector --> phoenix["Phoenix (трейсы)"]
