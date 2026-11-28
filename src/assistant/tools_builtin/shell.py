@@ -18,6 +18,7 @@ class RunCommandTool(Tool[RunCommandArgs]):
     description = (
         "Выполнить команду оболочки в папке проекта и вернуть код завершения, stdout и stderr. "
         "Используй для запуска тестов, git и утилит. "
+        "Для веб-поиска и чтения сайтов используй web_search и web_read. "
         "Каждый вызов требует подтверждения пользователя."
     )
     risk = RiskLevel.DANGEROUS

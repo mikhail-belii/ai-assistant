@@ -74,6 +74,8 @@ class Settings(BaseSettings):
     web_allowed_domains: tuple[str, ...] = ()
     web_blocked_domains: tuple[str, ...] = ()
     web_hidden_terms: tuple[str, ...] = ()
+    web_brave_api_key: SecretStr | None = None
+    web_tavily_api_key: SecretStr | None = None
 
     log_level: str = "WARNING"
     log_format: Literal["json", "text"] = "text"

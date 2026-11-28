@@ -95,12 +95,13 @@ embedding-модели (`signature` в метаданных коллекции) 
 ## 5. Поток веб-поиска
 
 ```
-web_search(query, limit)
+web_search(query, limit, read_sources)
   → WebSafetyPolicy.permits_query → иначе BLOCKED_QUERY
-  → параллельно: Bing RSS (https://www.bing.com/search?format=rss&adlt=strict)
-                  Mwmbl (https://api.mwmbl.org/api/v1/search/)
+  → параллельно: настроенные Brave / Tavily
+  → при отсутствии ключей или пригодных ссылок: Bing RSS + Mwmbl
   → парсинг, дедупликация по _source_key, фильтр URL и заголовков
-  → JSON {providers, results, hidden_results}; кэш на 60 с
+  → автоматическое чтение верхних ссылок, если read_sources и политика разрешает
+  → JSON {providers, sources, results, hidden_results}; кэш на 60 с
 
 web_read(urls, query)
   → WebSafetyPolicy.permits_url (и редиректы)

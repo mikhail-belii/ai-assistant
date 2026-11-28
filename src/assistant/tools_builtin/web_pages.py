@@ -17,7 +17,7 @@ USER_AGENT = "AssistantWebResearch/1.0"
 _REDIRECTS = {301, 302, 303, 307, 308}
 _BLOCKS = {"h1", "h2", "h3", "p", "li", "tr", "blockquote", "br"}
 _HIDDEN = {"script", "style", "nav", "footer", "aside", "noscript", "template", "svg", "form"}
-_WORD = re.compile(r"\w{3,}")
+_WORD = re.compile(r"[^\W\d_]{3,}|\d{2,}")
 
 
 class WebPage(BaseModel):
@@ -157,8 +157,12 @@ async def _fetch(
     raise PageError("Не удалось подключиться к источнику с проверкой сертификата")
 
 
+def search_terms(text: str) -> set[str]:
+    return set(_WORD.findall(text.casefold()))
+
+
 def _passages(blocks: list[str], query: str) -> list[str]:
-    words = set(_WORD.findall(query.casefold()))
+    words = search_terms(query)
     chunks: list[str] = []
     for block in blocks:
         while len(block) > 650:
@@ -167,12 +171,10 @@ def _passages(blocks: list[str], query: str) -> list[str]:
                 end = 650
             chunks.append(block[:end])
             block = block[end:].lstrip()
-        if len(block) >= 35:
+        if len(block) >= 35 or (len(block) >= 8 and words & search_terms(block)):
             chunks.append(block)
     chunks = list(dict.fromkeys(chunks))
-    ranked = sorted(
-        chunks, key=lambda text: -len(words.intersection(_WORD.findall(text.casefold())))
-    )
+    ranked = sorted(chunks, key=lambda text: (-len(words & search_terms(text)), len(text) < 35))
     return ranked[:4]
 
 

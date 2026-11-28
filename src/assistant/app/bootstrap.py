@@ -74,7 +74,7 @@ from assistant.tools_builtin.reminders import (
     CreateReminderTool,
     ListRemindersTool,
 )
-from assistant.tools_builtin.web import WebReadTool, WebSearchTool
+from assistant.tools_builtin.web import WebReadTool, WebSearchTool, configured_search_providers
 from assistant.tools_builtin.web_safety import WebSafetyPolicy
 
 LEGACY_PROFILE_NAME = "default"
@@ -192,12 +192,20 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
         hidden_terms=settings.web_hidden_terms,
     )
     if settings.builtin_tools:
+        web_reader = WebReadTool(web_safety)
         tools_list: list[Any] = [
             ListFilesTool(),
             ReadFileTool(),
             RunCommandTool(),
-            WebSearchTool(web_safety),
-            WebReadTool(web_safety),
+            WebSearchTool(
+                web_safety,
+                reader=web_reader,
+                policies=plugins.policies,
+                providers=configured_search_providers(
+                    settings.web_brave_api_key, settings.web_tavily_api_key
+                ),
+            ),
+            web_reader,
         ]
         if plugins.reminder_deliveries:
             reminders = ReminderService(

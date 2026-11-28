@@ -88,7 +88,7 @@ flowchart TB
     subgraph Out["Внешний мир"]
         LLM["OpenAI-совместимые провайдеры<br/>(Ollama, DeepSeek, ...)"]
         EMB["Embedding API"]
-        WEB["Bing RSS + Mwmbl"]
+        WEB["Brave / Tavily<br/>резерв Bing RSS + Mwmbl"]
         TGAPI["Telegram Bot API"]
     end
 

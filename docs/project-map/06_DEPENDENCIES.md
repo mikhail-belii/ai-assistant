@@ -32,6 +32,8 @@
 | Любой OpenAI-совместимый (Yandex AI Studio, vLLM, LM Studio) | OpenAI-compat API | LLM | через `/add_provider` |
 | OpenAI (эмбеддинги) | `/v1/embeddings` | эмбеддинги | `embeddings.toml`, `OPENAI_API_KEY` |
 | Telegram | Bot API | интерфейс | `ASSISTANT_TELEGRAM_BOT_TOKEN`, `ASSISTANT_TELEGRAM_OWNER_ID` |
+| Brave | Web Search API | веб-поиск | `ASSISTANT_WEB_BRAVE_API_KEY` |
+| Tavily | Search API | веб-поиск | `ASSISTANT_WEB_TAVILY_API_KEY` |
 | Bing | RSS search | веб-поиск | без ключа (`adlt=strict`) |
 | Mwmbl | HTTP JSON API | веб-поиск | без ключа |
 
