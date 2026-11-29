@@ -11,8 +11,16 @@ import pytest
 from assistant import reminders
 from assistant.app import Plugins, build_runtime
 from assistant.config import Settings
-from assistant.core.contracts import RunFinished, Task, ToolCallFinished, ToolContext, ToolError
+from assistant.core.contracts import (
+    RunFinished,
+    Task,
+    ToolCallFinished,
+    ToolCallStarted,
+    ToolContext,
+    ToolError,
+)
 from assistant.harness import InMemorySessionStore
+from assistant.interfaces.cli import ConsoleRenderer
 from assistant.reminders import Channel, Reminder, ReminderDelivery, ReminderService, ReminderStore
 from assistant.testing import FakeLLMClient, call, reply_text, reply_tool_calls
 from assistant.tools_builtin.reminders import (
@@ -64,7 +72,11 @@ def test_calendar_recurrence_preserves_local_time_and_original_month_day() -> No
     ],
 )
 async def test_runtime_delivers_reminder_created_via_tool(
-    tmp_path: Path, origin: str, selected: Channel | Literal["both"] | None, expected: str
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    origin: str,
+    selected: Channel | Literal["both"] | None,
+    expected: str,
 ) -> None:
     received: list[tuple[Channel, str]] = []
     sent = asyncio.Event()
@@ -108,7 +120,25 @@ async def test_runtime_delivers_reminder_created_via_tool(
     final = events[-1]
     assert isinstance(final, RunFinished) and final.answer == "Запланировано"
     event = next(event for event in events if isinstance(event, ToolCallFinished))
-    assert not event.result.is_error and json.loads(event.result.content)["channel"] == expected
+    confirmation = event.result.content.splitlines()
+    assert not event.result.is_error
+    assert confirmation[:2] == ["Напоминание запланировано", "«Позвонить»"]
+    channel_labels = {
+        "console": "в консоль",
+        "telegram": "в Telegram",
+        "both": "в консоль и в Telegram",
+    }
+    assert confirmation[2].endswith(f" — {channel_labels[expected]}")
+    assert confirmation[3:] == ["Без повтора"]
+    if origin == "cli":
+        renderer = ConsoleRenderer()
+        for event in events:
+            if isinstance(event, (ToolCallStarted, ToolCallFinished, RunFinished)):
+                renderer.show(event)
+        output = capsys.readouterr().out
+        assert "Ассистент: Запланировано" in output
+        assert "create_reminder" not in output
+        assert "[результат инструмента" not in output
     channels = ["console", "telegram"] if expected == "both" else [expected]
     assert sorted(received) == [(channel, "🔔 Напоминание\nПозвонить") for channel in channels]
 
@@ -174,13 +204,18 @@ async def test_reminder_tools_validate_list_and_cancel(tmp_path: Path) -> None:
     ):
         with pytest.raises(ToolError):
             await create.run(args, context)
-    request = CreateReminderArgs(message="Чай", delay_seconds=60, repeat="weekly")
+    year = datetime.now(UTC).year + 1
+    request = CreateReminderArgs(message="Чай", at=f"{year}-01-10T02:00:00Z", repeat="weekly")
     created = await create.run(request, context)
     assert await create.run(request, context) == created
+    assert created.content == (
+        f"Напоминание запланировано\n«Чай»\n10.01.{year} в 09:00 — в консоль\n"
+        "Повтор — каждую неделю"
+    )
     items = await ListRemindersTool(service).run(ListRemindersArgs(), context)
-    data = cast(dict[str, str], json.loads(created.content))
+    [data] = cast(list[dict[str, str]], json.loads(items.content)["reminders"])
     assert data["timezone"] == "Asia/Tomsk" and data["next_at"].endswith("+07:00")
-    assert json.loads(items.content)["reminders"] == [data]
+    assert data["id"] not in created.content
     await CancelReminderTool(service).run(CancelReminderArgs(reminder_id=data["id"]), context)
     items = await ListRemindersTool(service).run(ListRemindersArgs(), context)
     assert not json.loads(items.content)["reminders"]

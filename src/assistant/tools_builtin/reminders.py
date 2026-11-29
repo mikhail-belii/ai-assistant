@@ -13,6 +13,13 @@ from assistant.core.contracts import RiskLevel, Tool, ToolContext, ToolError, To
 from assistant.reminders import Channel, Reminder, ReminderService, Repeat, ScheduledDelivery
 
 _PAGE_SIZE = 10
+_CHANNEL_LABELS: dict[Channel, str] = {"console": "в консоль", "telegram": "в Telegram"}
+_REPEAT_LABELS = {
+    "once": "Без повтора",
+    "daily": "Повтор — каждый день",
+    "weekly": "Повтор — каждую неделю",
+    "monthly": "Повтор — каждый месяц",
+}
 
 
 def _require_owner(ctx: ToolContext) -> None:
@@ -92,7 +99,26 @@ class CreateReminderTool(Tool[CreateReminderArgs]):
         deliveries = await self._service.add(reminder, channels)
         if not deliveries:
             raise ToolError("Уже существует напоминание для другой конфигурации доставки.")
-        return ToolResult.ok(json.dumps(_describe(deliveries), ensure_ascii=False))
+        return ToolResult.ok(_confirmation(deliveries))
+
+
+def _confirmation(deliveries: list[ScheduledDelivery]) -> str:
+    reminder, _ = deliveries[0]
+    zone = ZoneInfo(reminder.timezone)
+    channels_by_time: dict[datetime, list[str]] = {}
+    for item, next_at in deliveries:
+        channels_by_time.setdefault(next_at, []).append(_CHANNEL_LABELS[item.channel])
+
+    lines = ["Напоминание запланировано", f"«{reminder.message}»"]
+    for next_at, channels in channels_by_time.items():
+        local = next_at.astimezone(zone)
+        time = local.strftime("%H:%M:%S" if local.second else "%H:%M")
+        lines.append(f"{local:%d.%m.%Y} в {time} — {' и '.join(channels)}")
+    if reminder.repeat == "interval":
+        lines.append(f"Повтор с интервалом {reminder.interval_minutes} мин.")
+    else:
+        lines.append(_REPEAT_LABELS[reminder.repeat])
+    return "\n".join(lines)
 
 
 def _describe(deliveries: list[ScheduledDelivery]) -> dict[str, object]:

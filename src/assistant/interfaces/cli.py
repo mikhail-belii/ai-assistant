@@ -36,6 +36,7 @@ from assistant.interfaces.display import OutputCategory, OutputFilter
 from assistant.interfaces.telegram import TelegramInterface, send_text
 from assistant.observability import configure_logging, set_interface
 from assistant.reminders import Channel, ReminderDelivery
+from assistant.tools_builtin.reminders import CreateReminderTool
 
 CLI_SESSION_ID = "console"
 YES = {"y", "yes", "д", "да"}
@@ -186,8 +187,12 @@ class ConsoleRenderer:
                     f"{event.call.name}, {event.decided_by}: {verdict}",
                     OutputCategory.APPROVAL,
                 )
-            case ToolCallStarted():
+            case ToolCallStarted() if event.call.name != CreateReminderTool.name:
                 self.block("вызов инструмента", _call_text(event.call), OutputCategory.TOOLS)
+            case ToolCallFinished() if (
+                event.call.name == CreateReminderTool.name and not event.result.is_error
+            ):
+                pass  # Успешное создание отображается в ответе ассистента.
             case ToolCallFinished():
                 status = "ошибка" if event.result.is_error else "ок"
                 self.block(

@@ -116,7 +116,7 @@
 | `clear_all` | `memory.py` | DANGEROUS | очистить всю память (подтверждение фразой) |
 | `web_search` | `web.py` | SAFE | поиск через Brave и Tavily при наличии ключей, резерв Bing RSS и Mwmbl, чтение верхних ссылок |
 | `web_read` | `web.py` | SAFE | чтение страниц, извлечение фрагментов |
-| `create_reminder`, `cancel_reminder` | `reminders.py` | WRITE | поставить или отменить напоминание владельца |
+| `create_reminder`, `cancel_reminder` | `reminders.py` | WRITE | поставить или отменить напоминание владельца. При создании возвращает текст подтверждения для владельца |
 | `list_reminders` | `reminders.py` | SAFE | получить активные напоминания владельца |
 | — | `web_pages.py` | — | `read_page`, `WebPage`, HTML-парсер, SSRF-защита |
 | — | `web_safety.py` | — | `WebSafetyPolicy`: профили, домены, скрытие секретов |
