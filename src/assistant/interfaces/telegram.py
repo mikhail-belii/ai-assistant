@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import AsyncGenerator, Callable, Coroutine
 from contextlib import asynccontextmanager, suppress
 from uuid import uuid4
@@ -12,14 +11,16 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from assistant.core.contracts import ApprovalHandler, Decision, RiskLevel, RunFailed, Task, ToolCall
 from assistant.core.runtime import AgentRuntime
+from assistant.interfaces.approval_prompt import format_approval
 from assistant.interfaces.commands import ChatState, CommandHandler
 from assistant.observability import set_interface
 
+_TEXT_CHUNK_SIZE = 2000  # Leave room for supplementary Unicode characters.
+
 
 async def send_text(bot: Bot, chat_id: int, text: str) -> None:
-    # Leave room for supplementary Unicode characters in the Telegram length limit.
-    for offset in range(0, len(text), 2000):
-        await bot.send_message(chat_id, text[offset : offset + 2000])
+    for offset in range(0, len(text), _TEXT_CHUNK_SIZE):
+        await bot.send_message(chat_id, text[offset : offset + _TEXT_CHUNK_SIZE])
 
 
 class TelegramPrompter:
@@ -145,12 +146,13 @@ class TelegramInterface:
         )
         message = None
         try:
-            details = json.dumps(call.arguments, ensure_ascii=False, indent=2)
-            description = f"Запрос {key[:8]} · {call.name} ({risk})\n{details}"
-            await send_text(self.bot, chat_id, description)
-            message = await self.bot.send_message(
-                chat_id, f"Разрешить действие {key[:8]}?", reply_markup=keyboard
-            )
+            details = format_approval(task, call, risk)
+            question = "Разрешить это действие?"
+            prompt = f"{details}\n\n{question}"
+            if len(prompt) > _TEXT_CHUNK_SIZE:
+                await send_text(self.bot, chat_id, f"Запрос {key[:8]}\n\n{details}")
+                prompt = f"{question} Запрос {key[:8]}"
+            message = await self.bot.send_message(chat_id, prompt, reply_markup=keyboard)
             return await asyncio.wait_for(future, timeout=120)
         except TimeoutError:
             return Decision.deny("Владелец не ответил вовремя.")

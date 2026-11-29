@@ -12,7 +12,6 @@ from assistant.app import Plugins, build_runtime
 from assistant.config import Settings
 from assistant.core.contracts import (
     AgentEvent,
-    ApprovalRequested,
     ApprovalResolved,
     ContextCompacted,
     Decision,
@@ -31,6 +30,7 @@ from assistant.core.contracts import (
     ToolCallStarted,
 )
 from assistant.core.runtime import AgentRuntime
+from assistant.interfaces.approval_prompt import format_approval
 from assistant.interfaces.commands import ChatState, CommandHandler
 from assistant.interfaces.display import OutputCategory, OutputFilter
 from assistant.interfaces.telegram import TelegramInterface, send_text
@@ -177,12 +177,6 @@ class ConsoleRenderer:
                     f"убрано старых сообщений: {event.dropped_messages}",
                     OutputCategory.CONTEXT,
                 )
-            case ApprovalRequested():
-                self.block(
-                    "подтверждение",
-                    f"{_call_text(event.call)}\nриск: {event.risk}",
-                    OutputCategory.APPROVAL,
-                )
             case ApprovalResolved():
                 verdict = (
                     "разрешено" if event.approved else f"отклонено: {event.reason or 'без причины'}"
@@ -242,9 +236,9 @@ class ConsolePrompter:
 
 class ConsoleApprovalHandler:
     async def request(self, task: Task, call: ToolCall, risk: RiskLevel) -> Decision:
-        del task, call, risk  # детали вызывает событие ApprovalRequested
+        print("\n".join(_lines("подтверждение", format_approval(task, call, risk))), flush=True)
         answer = await asyncio.to_thread(
-            input, "[подтверждение] Разрешить? [y — да / иначе причина отказа]: "
+            input, "Разрешить это действие? [y/да — разрешить, Enter или причина — отклонить]: "
         )
         if answer.strip().lower() in YES:
             return Decision.approve()

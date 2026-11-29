@@ -4,10 +4,11 @@ from unittest.mock import AsyncMock, Mock
 
 from aiogram import Bot
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+from pytest import mark
 
 from assistant.app import Plugins, build_runtime
 from assistant.config import Settings
-from assistant.core.contracts import Task
+from assistant.core.contracts import RiskLevel, Task
 from assistant.core.tools import StaticToolProvider
 from assistant.interfaces.cli import CLI_SESSION_ID
 from assistant.interfaces.commands import ChatState
@@ -73,3 +74,59 @@ async def test_telegram_denial_and_history_shared_with_cli(tmp_path: Path) -> No
     bot.send_message.assert_any_await(42, "Действие отклонено")
     callback.answer.assert_awaited_once_with("Отклонено.")
     console.request.assert_not_called()
+
+
+@mark.parametrize("long_command", [False, True])
+async def test_telegram_approval_shows_reason_command_and_owner_buttons(long_command: bool) -> None:
+    bot = Mock(spec=Bot)
+    console = Mock()
+    telegram = TelegramInterface(bot, owner_id=42, console_approval=console)
+    task = Task(text="Извлеки текст из страницы")
+    telegram._chats[task.id] = 42  # pyright: ignore[reportPrivateUsage]
+    command = """python -c "print('ok\\n')" """
+    if long_command:
+        command += "x" * 2100
+    command += "\x1b[2J"
+    sent: list[str] = []
+    message = Mock(spec=Message)
+    message.edit_reply_markup = AsyncMock()
+
+    async def send(chat_id: int, text: str, **kwargs: object) -> Message:
+        assert chat_id == 42
+        sent.append(text)
+        keyboard = kwargs.get("reply_markup")
+        if isinstance(keyboard, InlineKeyboardMarkup):
+            buttons = keyboard.inline_keyboard[0]
+            assert [button.text for button in buttons] == ["Разрешить", "Отклонить"]
+            callback = Mock(spec=CallbackQuery)
+            callback.data = buttons[0].callback_data
+            callback.message = Mock(chat=Mock(id=42))
+            callback.answer = AsyncMock()
+            callback.from_user = Mock(id=99)
+            await telegram._confirm(callback)  # pyright: ignore[reportPrivateUsage]
+            callback.answer.assert_awaited_once_with("Запрос недоступен.")
+            callback.from_user = Mock(id=42)
+            await telegram._confirm(callback)  # pyright: ignore[reportPrivateUsage]
+            callback.answer.assert_awaited_with("Разрешено.")
+        return message
+
+    bot.send_message = AsyncMock(side_effect=send)
+    decision = await telegram.request(
+        task,
+        call(
+            "run_command",
+            command=command,
+            timeout_s=60,
+            reason="Прочитать kp.html и сохранить чистый текст в kp.txt",
+        ),
+        RiskLevel.DANGEROUS,
+    )
+    assert decision.approved
+    assert len(sent) == (3 if long_command else 1)
+    details = "".join(sent)
+    assert "Прочитать kp.html и сохранить чистый текст в kp.txt" in details
+    assert "Риск — высокий" in details and "Лимит времени — 60 с" in details
+    assert command.replace("\x1b", r"\x1b") in details
+    assert "\x1b" not in details and '"command":' not in details
+    assert "Разрешить это действие?" in sent[-1]
+    message.edit_reply_markup.assert_awaited_once_with(reply_markup=None)

@@ -1,8 +1,7 @@
-from pytest import CaptureFixture
+from pytest import CaptureFixture, MonkeyPatch
 
 from assistant.core.context import MemoryContributor
 from assistant.core.contracts import (
-    ApprovalRequested,
     LLMResponded,
     MemoryItem,
     Message,
@@ -15,7 +14,7 @@ from assistant.core.contracts import (
     ToolResult,
     Usage,
 )
-from assistant.interfaces.cli import ConsoleRenderer, show, show_history
+from assistant.interfaces.cli import ConsoleApprovalHandler, ConsoleRenderer, show, show_history
 from assistant.interfaces.display import OutputCategory, OutputFilter
 from assistant.testing import InMemoryMemoryStore
 
@@ -112,13 +111,28 @@ def test_llm_step_uses_unified_tag_style(capsys: CaptureFixture[str]) -> None:
     assert "[шаг · 0 мс] 2: 10249→162 ток." in capsys.readouterr().out
 
 
-def test_approval_request_is_framed(capsys: CaptureFixture[str]) -> None:
-    show(ApprovalRequested(task_id="t1", step=1, call=_call(), risk=RiskLevel.DANGEROUS))
+async def test_approval_request_is_framed_and_has_fallback(
+    capsys: CaptureFixture[str], monkeypatch: MonkeyPatch
+) -> None:
+    prompts: list[str] = []
 
+    def respond(prompt: str) -> str:
+        prompts.append(prompt)
+        return ""
+
+    monkeypatch.setattr("builtins.input", respond)
+    decision = await ConsoleApprovalHandler().request(
+        Task(text="Проверить файл"), _call(), RiskLevel.DANGEROUS
+    )
     out = capsys.readouterr().out
+    assert not decision.approved
     assert "[подтверждение]" in out
-    assert "риск: dangerous" in out
+    assert "Риск — высокий" in out
+    assert "Исходное поручение" in out and "Проверить файл" in out
+    assert "Команда" in out and "echo test" in out
+    assert '"command"' not in out
     assert "[/подтверждение]" in out
+    assert "Enter или причина — отклонить" in prompts[0]
 
 
 def test_agent_answer_is_not_framed(capsys: CaptureFixture[str]) -> None:
