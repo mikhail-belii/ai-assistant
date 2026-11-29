@@ -25,9 +25,16 @@
 
 ### Веб-поиск
 
-- `web_search`: два провайдера в `tools_builtin/web.py::PROVIDERS`:
+- `web_search`: настроенные API имеют приоритет, резервные провайдеры заданы
+  в `tools_builtin/web.py::PROVIDERS`.
+  - Brave: `GET https://api.search.brave.com/res/v1/web/search`, авторизация
+    через `X-Subscription-Token`, ответы `web.results`.
+  - Tavily: `POST https://api.tavily.com/search`, авторизация через Bearer,
+    ответы `results` в режиме `basic`.
   - Bing: `GET https://www.bing.com/search?format=rss&adlt=strict&q=<query>` (RSS/XML).
   - Mwmbl: `GET https://api.mwmbl.org/api/v1/search/?s=<query>` (JSON).
+  - По умолчанию возвращает короткие выдержки из прочитанных страниц в `sources`.
+    Режим `read_sources: false` возвращает только выдачу в `results`.
 - `web_read`: загрузка страниц (HTTP/HTTPS, только публичные адреса), ограничения в
   `tools_builtin/web_pages.py` (MAX_BYTES=1 МБ, MAX_REDIRECTS=4, media types
   text/html|application/xhtml+xml|text/plain).
@@ -95,6 +102,12 @@ CREATE TABLE registry_settings (
 
 Реализация: `harness/tracing.py::JsonlTracer`. Каждая строка — JSON одного
 `AgentEvent` (сериализация `AGENT_EVENT_ADAPTER`). Чтение — `read_trace(path)`.
+
+### 5. `reminders.db` — напоминания (SQLite)
+
+`reminders.py::ReminderStore` хранит отдельную запись на канал доставки.
+Общий `group_id` объединяет записи одного напоминания для показа и отмены.
+Срок следующего уведомления и повторные попытки сохраняются для каждого канала.
 
 ## Локальная конфигурация
 

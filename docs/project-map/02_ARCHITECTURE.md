@@ -31,6 +31,9 @@ pydantic-моделей внутри `contracts/`), что позволяет п
 - **AgentRuntime** (`core/runtime/runtime.py`) — владеет `Agent`, `SessionStore`,
   списком `EventSink`, `ModelRegistry`. Принимает `Task`, ведёт две очереди
   (`owner` / `autonomous`) и очередь `paused`, выдаёт `TaskHandle`.
+- **ReminderService** (`reminders.py`) — запускается вместе с `AgentRuntime`,
+  читает расписание из SQLite и доставляет уведомления через консоль или Telegram.
+  Канал по умолчанию берётся из `Task.interface`.
 - **Agent** (`core/agent/loop.py`) — агентный цикл. Владеет `ToolRegistry`,
   `ContextManager`, `ApprovalGate`, `Sandbox`, `MemoryStore`, `ModelResolver`,
   `response_filter`. `run(task, history, control)` — асинхронный генератор событий.
@@ -79,12 +82,13 @@ flowchart TB
         TB["tools_builtin<br/>list_files, read_file, run_command,<br/>remember, forget, clear_all,<br/>web_search, web_read"]
         MEM["ChromaMemoryStore<br/>+ OpenAICompatibleEmbedder"]
         SK["DirectorySkillCatalog"]
+        REM["ReminderService<br/>расписание в SQLite"]
     end
 
     subgraph Out["Внешний мир"]
         LLM["OpenAI-совместимые провайдеры<br/>(Ollama, DeepSeek, ...)"]
         EMB["Embedding API"]
-        WEB["Bing RSS + Mwmbl"]
+        WEB["Brave / Tavily<br/>резерв Bing RSS + Mwmbl"]
         TGAPI["Telegram Bot API"]
     end
 
@@ -92,6 +96,7 @@ flowchart TB
     TG -->|"Task"| RT
     RT --> AG
     RT --> SS
+    RT --> REM
     AG --> CM
     AG --> MR
     AG --> GATE
@@ -99,6 +104,9 @@ flowchart TB
     AG --> SB
     AG --> MEM
     TR --> TB
+    TB --> REM
+    REM --> CLI
+    REM --> TGAPI
     CM --> SK
     CM --> MEM
     MR --> LLM

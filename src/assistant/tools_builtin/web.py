@@ -4,24 +4,28 @@ import asyncio
 import json
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import zip_longest
 from time import monotonic
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import urlsplit, urlunsplit
 from xml.etree import ElementTree
 
 import httpx
-from pydantic import BaseModel, Field, StringConstraints, TypeAdapter
+from pydantic import BaseModel, Field, SecretStr, StringConstraints, TypeAdapter
 
 from assistant.core.contracts import Tool, ToolContext, ToolResult
-from assistant.tools_builtin.web_pages import WebPage, read_page
+from assistant.harness.policy import PolicySet
+from assistant.tools_builtin.web_pages import WebPage, read_page, search_terms
 from assistant.tools_builtin.web_safety import BLOCKED_QUERY, DEFAULT_WEB_SAFETY, WebSafetyPolicy
 
 SearchQuery = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=400)]
 SourceURL = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)]
 
 _CACHE_TTL_S = 60.0
+_INITIAL_SOURCES = 3
+_MIN_SOURCES = 2
+_PASSAGES_PER_SOURCE = 2
 
 
 class _RecentResults[K, V]:
@@ -51,6 +55,9 @@ class WebSearchArgs(BaseModel):
     query: SearchQuery = Field(description="Короткий поисковый запрос из публичных сведений")
     limit: int = Field(default=4, ge=1, le=6, description="Число результатов от одного поисковика")
     refresh: bool = Field(default=False, description="Запросить свежую выдачу, минуя кэш")
+    read_sources: bool = Field(
+        default=True, description="Прочитать верхние источники. false — вернуть только ссылки"
+    )
 
 
 class WebReadArgs(BaseModel):
@@ -88,18 +95,84 @@ def _mwmbl(text: str) -> list[tuple[str, str]]:
     ]
 
 
+class SearchLink(BaseModel):
+    url: str
+    title: str
+
+
+class SearchLinks(BaseModel):
+    results: list[SearchLink] = Field(default_factory=list[SearchLink])
+
+
+class BraveResponse(BaseModel):
+    web: SearchLinks | None = None
+
+
+def _brave(text: str) -> list[tuple[str, str]]:
+    web = BraveResponse.model_validate_json(text).web
+    return [(link.url, link.title) for link in web.results] if web else []
+
+
+def _tavily(text: str) -> list[tuple[str, str]]:
+    result = SearchLinks.model_validate_json(text)
+    return [(link.url, link.title) for link in result.results]
+
+
 @dataclass(frozen=True)
 class SearchProvider:
     name: str
     url: str
     query_parameter: str
     parse: Callable[[str], list[tuple[str, str]]]
+    method: Literal["GET", "POST"] = "GET"
+    options: dict[str, str | int | bool] = field(default_factory=dict[str, str | int | bool])
+    limit_parameter: str | None = None
+    auth: tuple[str, SecretStr] | None = None
 
 
 PROVIDERS = (
     SearchProvider("Bing", "https://www.bing.com/search?format=rss&adlt=strict", "q", _bing),
     SearchProvider("Mwmbl", "https://api.mwmbl.org/api/v1/search/", "s", _mwmbl),
 )
+
+
+def configured_search_providers(
+    brave_key: SecretStr | None, tavily_key: SecretStr | None
+) -> tuple[SearchProvider, ...]:
+    providers: list[SearchProvider] = []
+    if brave_key is not None and (brave_token := brave_key.get_secret_value().strip()):
+        providers.append(
+            SearchProvider(
+                name="Brave",
+                url="https://api.search.brave.com/res/v1/web/search",
+                query_parameter="q",
+                parse=_brave,
+                options={"safesearch": "strict", "result_filter": "web"},
+                limit_parameter="count",
+                auth=("X-Subscription-Token", SecretStr(brave_token)),
+            )
+        )
+    if tavily_key is not None and (tavily_token := tavily_key.get_secret_value().strip()):
+        providers.append(
+            SearchProvider(
+                name="Tavily",
+                url="https://api.tavily.com/search",
+                query_parameter="query",
+                parse=_tavily,
+                method="POST",
+                options={
+                    "search_depth": "basic",
+                    "auto_parameters": False,
+                    "include_answer": False,
+                    "include_raw_content": False,
+                    "safe_search": True,
+                },
+                limit_parameter="max_results",
+                auth=("Authorization", SecretStr(f"Bearer {tavily_token}")),
+            )
+        )
+    return tuple(providers)
+
 
 type ProviderResult = tuple[list[tuple[str, str]], str | None, int]
 
@@ -133,12 +206,20 @@ async def _search_provider(
     safety: WebSafetyPolicy,
 ) -> ProviderResult:
     try:
+        payload = provider.options | {provider.query_parameter: args.query}
+        if provider.limit_parameter:
+            payload[provider.limit_parameter] = args.limit
         url = httpx.URL(provider.url)
+        body = payload if provider.method == "POST" else None
+        if provider.method == "GET":
+            url = url.copy_merge_params(payload)
+        headers = {"Accept": "application/json"} if provider.auth else {}
+        if provider.auth:
+            name, value = provider.auth
+            headers[name] = value.get_secret_value()
         async with (
             asyncio.timeout(10),
-            client.stream(
-                "GET", url.copy_merge_params({provider.query_parameter: args.query})
-            ) as response,
+            client.stream(provider.method, url, json=body, headers=headers) as response,
         ):
             if response.status_code != 200:
                 return [], f"HTTP {response.status_code}", 0
@@ -182,32 +263,49 @@ class SearchHit(BaseModel):
 class WebSearchTool(Tool[WebSearchArgs]):
     name = "web_search"
     description = (
-        "Искать публичную информацию через несколько поисковиков без браузера. "
-        "Поисковая выдача даёт ссылки для проверки через web_read. "
-        "Не отправляй персональные данные, секреты или внутренние сведения."
+        "Найти публичную информацию и прочитать верхние источники за один вызов. "
+        "Используй passages из sources для ответа со ссылками. Если их достаточно, заверши. "
+        "web_read нужен для конкретных ссылок или недостающих деталей. "
+        "Не передавай персональные и закрытые данные."
     )
     args_model = WebSearchArgs
 
-    def __init__(self, safety: WebSafetyPolicy = DEFAULT_WEB_SAFETY) -> None:
+    def __init__(
+        self,
+        safety: WebSafetyPolicy = DEFAULT_WEB_SAFETY,
+        reader: WebReadTool | None = None,
+        policies: PolicySet | None = None,
+        providers: tuple[SearchProvider, ...] = (),
+    ) -> None:
         self._safety = safety
         self._recent = _RecentResults[tuple[str, str, int], ProviderResult](96)
+        self._reader = reader if reader is not None else WebReadTool(safety)
+        self._policies = policies
+        self._providers = providers
 
     async def run(self, args: WebSearchArgs, ctx: ToolContext) -> ToolResult:
         if not self._safety.permits_query(args.query):
             return ToolResult.error(BLOCKED_QUERY)
-        results = await self._search(args)
+        providers = self._providers or PROVIDERS
+        results = await self._search(args, providers)
+        if self._providers and not any(hits for hits, _, _ in results):
+            providers += PROVIDERS
+            results.extend(await self._search(args, PROVIDERS))
         sources: dict[tuple[str, str, str], SearchHit] = {}
+        scores: dict[tuple[str, str, str], float] = {}
         status = {
             provider.name: error or f"Найдено: {len(hits)}"
-            for provider, (hits, error, _) in zip(PROVIDERS, results, strict=True)
+            for provider, (hits, error, _) in zip(providers, results, strict=True)
         }
-        for tier in zip_longest(*(hits for hits, _, _ in results)):
-            for provider, candidate in zip(PROVIDERS, tier, strict=True):
+        for rank, tier in enumerate(zip_longest(*(hits for hits, _, _ in results)), start=1):
+            for provider, candidate in zip(providers, tier, strict=True):
                 if candidate is None:
                     continue
                 url, title = candidate
+                key = _source_key(url)
+                scores[key] = scores.get(key, 0) + 1 / rank
                 hit = sources.setdefault(
-                    _source_key(url),
+                    key,
                     SearchHit(
                         url=url,
                         title=title,
@@ -217,24 +315,94 @@ class WebSearchTool(Tool[WebSearchArgs]):
                 if hit.url.startswith("http://") and url.startswith("https://"):
                     hit.url = url
                 hit.found_by.append(provider.name)
-        content = json.dumps(
-            {
-                "providers": status,
-                "results": [hit.model_dump() for hit in sources.values()],
-                "hidden_results": sum(hidden for _, _, hidden in results),
-            },
-            ensure_ascii=False,
-        )
+        payload: dict[str, object] = {
+            "providers": status,
+            "hidden_results": sum(hidden for _, _, hidden in results),
+        }
+        read_sources = args.read_sources
+        if read_sources and self._policies is not None:
+            policy = self._policies.for_task(ctx.task)
+            if not policy.is_tool_permitted(WebReadTool.name) or policy.needs_approval(
+                WebReadTool.risk
+            ):
+                read_sources = False
+                payload["source_reading"] = (
+                    "Автоматическое чтение ограничено политикой инструментов."
+                )
+        if read_sources:
+            if sources:
+                terms = search_terms(args.query)
+                ranked = sorted(
+                    sources,
+                    key=lambda key: scores[key] + _title_match(sources[key], terms),
+                    reverse=True,
+                )
+                hits = _prefer_distinct_hosts([sources[key] for key in ranked])
+                payload.update(await self._read_top(hits, args))
+            else:
+                payload.update(sources=[], results=[], attempted_sources=0)
+        else:
+            payload["results"] = [hit.model_dump() for hit in sources.values()]
+        content = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
         return ToolResult(content=content, is_error=not sources)
 
-    async def _search(self, args: WebSearchArgs) -> list[ProviderResult]:
-        keys = [(provider.name, args.query, args.limit) for provider in PROVIDERS]
+    async def _read_top(self, hits: list[SearchHit], args: WebSearchArgs) -> dict[str, object]:
+        candidates = hits[:_INITIAL_SOURCES]
+        pages = await asyncio.gather(
+            *(self._reader.read(hit.url, args.query, args.refresh) for hit in candidates)
+        )
+        opened: dict[tuple[str, str, str], WebPage] = {}
+        for page in pages:
+            if page.url and page.passages:
+                opened.setdefault(_source_key(page.url), page)
+
+        remaining = hits[_INITIAL_SOURCES:]
+        attempted = len(candidates)
+        terms = search_terms(args.query)
+
+        def enough_sources() -> bool:
+            return len(opened) >= _MIN_SOURCES and (
+                not terms
+                or any(
+                    len(terms & search_terms(" ".join(page.passages[:_PASSAGES_PER_SOURCE])))
+                    >= min(2, len(terms))
+                    for page in opened.values()
+                )
+            )
+
+        if not enough_sources() and remaining:
+            fallback, *remaining = remaining
+            page = await self._reader.read(fallback.url, args.query, args.refresh)
+            attempted += 1
+            if page.url and page.passages:
+                opened.setdefault(_source_key(page.url), page)
+
+        return {
+            "sources": [
+                page.model_dump(
+                    include={"url", "title", "published_at", "filtered"},
+                    exclude_none=True,
+                    exclude_defaults=True,
+                )
+                | {"passages": page.passages[:_PASSAGES_PER_SOURCE]}
+                for page in opened.values()
+            ],
+            "results": [hit.model_dump() for hit in remaining[:_INITIAL_SOURCES]]
+            if not enough_sources()
+            else [],
+            "attempted_sources": attempted,
+        }
+
+    async def _search(
+        self, args: WebSearchArgs, providers: tuple[SearchProvider, ...]
+    ) -> list[ProviderResult]:
+        keys = [(provider.name, args.query, args.limit) for provider in providers]
         results: dict[tuple[str, str, int], ProviderResult] = {}
         if not args.refresh:
             results = {key: result for key in keys if (result := self._recent.get(key)) is not None}
         missing = [
             (key, provider)
-            for key, provider in zip(keys, PROVIDERS, strict=True)
+            for key, provider in zip(keys, providers, strict=True)
             if key not in results
         ]
         if missing:
@@ -250,6 +418,25 @@ class WebSearchTool(Tool[WebSearchArgs]):
                 if result[0]:
                     self._recent.put(key, result)
         return [results[key] for key in keys]
+
+
+def _title_match(hit: SearchHit, terms: set[str]) -> float:
+    match = terms & search_terms(f"{hit.title} {urlsplit(hit.url).path}")
+    return len(match) / max(1, len(terms))
+
+
+def _prefer_distinct_hosts(hits: list[SearchHit]) -> list[SearchHit]:
+    seen: set[str] = set()
+    first: list[SearchHit] = []
+    repeated: list[SearchHit] = []
+    for hit in hits:
+        host = _source_key(hit.url)[0]
+        if host in seen:
+            repeated.append(hit)
+        else:
+            seen.add(host)
+            first.append(hit)
+    return first + repeated
 
 
 class WebReadTool(Tool[WebReadArgs]):
@@ -268,7 +455,7 @@ class WebReadTool(Tool[WebReadArgs]):
         if not self._safety.permits_query(args.query):
             return ToolResult.error(BLOCKED_QUERY)
         pages = await asyncio.gather(
-            *(self._read(url, args.query, args.refresh) for url in dict.fromkeys(args.urls))
+            *(self.read(url, args.query, args.refresh) for url in dict.fromkeys(args.urls))
         )
         return ToolResult(
             content=json.dumps(
@@ -277,7 +464,7 @@ class WebReadTool(Tool[WebReadArgs]):
             is_error=all(not page.passages for page in pages),
         )
 
-    async def _read(self, url: str, query: str, refresh: bool) -> WebPage:
+    async def read(self, url: str, query: str, refresh: bool) -> WebPage:
         key = (url, query)
         cached = None if refresh else self._recent.get(key)
         if cached is not None:

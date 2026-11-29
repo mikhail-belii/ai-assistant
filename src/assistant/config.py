@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     secret_key: SecretStr | None = None
     telegram_bot_token: SecretStr | None = None
     telegram_owner_id: int | None = None
+    reminder_timezone: str = "Asia/Tomsk"
     env_file_path: Path | None = Path(".env")
 
     workdir: Path = Path(".")
@@ -73,6 +74,8 @@ class Settings(BaseSettings):
     web_allowed_domains: tuple[str, ...] = ()
     web_blocked_domains: tuple[str, ...] = ()
     web_hidden_terms: tuple[str, ...] = ()
+    web_brave_api_key: SecretStr | None = None
+    web_tavily_api_key: SecretStr | None = None
 
     log_level: str = "WARNING"
     log_format: Literal["json", "text"] = "text"

@@ -90,6 +90,9 @@
 `ContextManager`, `web_safety`) → `SqliteSessionStore` + `JsonlTracer` →
 `AgentRuntime`.
 
+Если интерфейс передал каналы доставки, сборка регистрирует инструменты
+напоминаний и подключает `ReminderService` к жизненному циклу рантайма.
+
 ## interfaces — UI
 
 | Файл | Сущность | Ответственность |
@@ -98,6 +101,7 @@
 | `commands.py` | `CommandHandler`, `ChatState`, `Prompter` | команды `/help /models /model /default /add_provider /remove_provider /check /new /skill /logs /usage /show /sandbox` |
 | `display.py` | `OutputCategory`, `OutputFilter`, `parse_switch` | категории системных выводов и их видимость (команда `/show`) |
 | `telegram.py` | `TelegramInterface`, `TelegramPrompter`, `send_text` | бот: обработка сообщений, inline-подтверждения (`approval:` callbacks) |
+| `approval_prompt.py` | `format_approval` | общий текст запроса разрешения для консоли и Telegram |
 | `telegram_smoke.py` | `run`, `main` | проверочный бот (отвечает на `/start`) |
 
 ## tools_builtin — встроенные инструменты
@@ -110,8 +114,10 @@
 | `remember` | `memory.py` | SAFE | сохранить факт в память |
 | `forget` | `memory.py` | SAFE | удалить записи по тексту |
 | `clear_all` | `memory.py` | DANGEROUS | очистить всю память (подтверждение фразой) |
-| `web_search` | `web.py` | SAFE | поиск через Bing RSS + Mwmbl |
+| `web_search` | `web.py` | SAFE | поиск через Brave и Tavily при наличии ключей, резерв Bing RSS и Mwmbl, чтение верхних ссылок |
 | `web_read` | `web.py` | SAFE | чтение страниц, извлечение фрагментов |
+| `create_reminder`, `cancel_reminder` | `reminders.py` | WRITE | поставить или отменить напоминание владельца. При создании возвращает текст подтверждения для владельца |
+| `list_reminders` | `reminders.py` | SAFE | получить активные напоминания владельца |
 | — | `web_pages.py` | — | `read_page`, `WebPage`, HTML-парсер, SSRF-защита |
 | — | `web_safety.py` | — | `WebSafetyPolicy`: профили, домены, скрытие секретов |
 

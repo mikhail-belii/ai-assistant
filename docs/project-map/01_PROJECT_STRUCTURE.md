@@ -77,7 +77,7 @@ src/assistant/
 │   ├── filesystem.py     # list_files, read_file + защита путей/секретов
 │   ├── shell.py          # run_command (DANGEROUS)
 │   ├── memory.py         # remember, forget, clear_all
-│   ├── web.py            # web_search, web_read (Bing + Mwmbl, кэш)
+│   ├── web.py            # web_search, web_read, поисковые провайдеры и кэш
 │   ├── web_pages.py      # чтение страниц, HTML-парсер, защита от SSRF
 │   └── web_safety.py     # WebSafetyPolicy — фильтрация веб-контента
 │

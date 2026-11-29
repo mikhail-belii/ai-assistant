@@ -133,6 +133,9 @@ class ClearAllArgs(BaseModel):
     confirm: str = Field(
         description="Напишите 'очистить всё' для подтверждения удаления всех записей из памяти"
     )
+    reason: str | None = Field(
+        default=None, description="Почему для поручения нужно удалить все воспоминания"
+    )
 
 
 class ClearAllTool(Tool[ClearAllArgs]):
