@@ -13,11 +13,19 @@ from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
 from opentelemetry.util.types import AttributeValue
 
+from assistant.calendar_privacy import (
+    CalendarHistory,
+    CalendarModel,
+    calendar_intent,
+    explicit_calendar_question,
+    without_calendar_turns,
+)
 from assistant.core.agent import Agent, RunControl
 from assistant.core.contracts import (
     AgentEvent,
     EventSink,
     FinalEvent,
+    Message,
     RunFailed,
     RunFinished,
     SessionStore,
@@ -27,12 +35,13 @@ from assistant.core.contracts import (
     TaskResumed,
     Usage,
 )
-from assistant.core.models import ModelRegistry
+from assistant.core.models import ModelRegistry, ModelRegistryError, ResolvedModel
 from assistant.observability.context import bind_task_context
 
 if TYPE_CHECKING:
     from assistant.observability import Observability
     from assistant.reminders import ReminderService
+    from assistant.tools_builtin.calendar import CalendarConnection
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +88,7 @@ class _Job:
     run: AsyncGenerator[AgentEvent] | None = None
     queued_at_ns: int = field(default_factory=time.time_ns)
     queued_position: int = 0
+    calendar_model: CalendarModel | None = None
 
 
 class AgentRuntime:
@@ -90,11 +100,14 @@ class AgentRuntime:
         models: ModelRegistry | None = None,
         observability: Observability | None = None,
         reminders: ReminderService | None = None,
+        calendar: CalendarConnection | None = None,
     ) -> None:
         self._agent = agent
         self._models = models
         self._observability = observability
         self._reminders = reminders
+        self.calendar = calendar
+        self._calendar_history: dict[str, CalendarHistory] = {}
         self._sessions = sessions
         self._sinks = list(sinks)
         self._owner_queue: deque[_Job] = deque()
@@ -121,6 +134,22 @@ class AgentRuntime:
     @property
     def sessions(self) -> SessionStore:
         return self._sessions
+
+    async def load_history(self, session_id: str) -> list[Message]:
+        return without_calendar_turns(await self._sessions.load(session_id))
+
+    def forget_calendar_history(self, session_id: str | None = None) -> None:
+        if session_id is None:
+            self._calendar_history.clear()
+        else:
+            self._calendar_history.pop(session_id, None)
+
+    def _recent_calendar(self, session_id: str) -> CalendarHistory | None:
+        recent = self._calendar_history.get(session_id)
+        if recent is not None and recent.expired:
+            self.forget_calendar_history(session_id)
+            return None
+        return recent
 
     @property
     def models(self) -> ModelRegistry:
@@ -157,6 +186,7 @@ class AgentRuntime:
             self._worker = None
         if self._reminders is not None:
             await self._reminders.stop()
+        self.forget_calendar_history()
         if self._observability is not None:
             self._observability.shutdown()
 
@@ -175,6 +205,17 @@ class AgentRuntime:
     async def submit(self, task: Task) -> TaskHandle:
         if self._closing:
             raise RuntimeClosedError("Рантайм остановлен и не принимает задачи")
+        explicit = explicit_calendar_question(task.text)
+        if explicit is not None:
+            task = task.model_copy(update={"text": explicit, "private_calendar": True})
+        elif (
+            self.calendar is not None
+            and task.source == "owner"
+            and calendar_intent(
+                task.text.strip(), followup=self._recent_calendar(task.session_id) is not None
+            )
+        ):
+            task = task.model_copy(update={"private_calendar": True})
         job = _Job(task=task, handle=TaskHandle(task, self))
         queue = self._owner_queue if task.source == "owner" else self._autonomous_queue
         queue.append(job)
@@ -185,6 +226,7 @@ class AgentRuntime:
             session_id=task.session_id,
             source=task.source,
             interface=task.interface,
+            private=task.private_calendar,
         ):
             await self._emit(
                 job,
@@ -272,6 +314,7 @@ class AgentRuntime:
             session_id=task.session_id,
             source=task.source,
             interface=task.interface,
+            private=task.private_calendar,
         ):
             with self._tracer.start_as_current_span(
                 "assistant.task",
@@ -288,15 +331,29 @@ class AgentRuntime:
                 try:
                     await self._run_job(job, span)
                 except Exception as exc:
-                    span.record_exception(exc)
+                    if not task.private_calendar:
+                        span.record_exception(exc)
                     span.set_status(Status(StatusCode.ERROR, type(exc).__name__))
                     raise
 
     async def _run_job(self, job: _Job, span: trace.Span) -> None:
         run = job.run
         if run is None:
-            history = await self._sessions.load(job.task.session_id)
-            run = job.run = self._agent.run(job.task, history, job.control)
+            model: ResolvedModel | None = None
+            history: list[Message] = []
+            if not job.task.private_calendar:
+                history = await self.load_history(job.task.session_id)
+            elif job.task.source == "owner" and self._models is not None:
+                try:
+                    model = self._models.resolve(job.task.model)
+                except ModelRegistryError:
+                    pass  # Agent.run reports the model selection error.
+                if model is not None:
+                    job.calendar_model = (model.name, model.base_url, model.settings.model)
+                    recent = self._recent_calendar(job.task.session_id)
+                    if recent is not None and recent.model == job.calendar_model:
+                        history = recent.messages()
+            run = job.run = self._agent.run(job.task, history, job.control, resolved_model=model)
         else:
             span.add_event("assistant.task.resumed")
             await self._emit(job, TaskResumed(task_id=job.task.id))
@@ -316,8 +373,12 @@ class AgentRuntime:
                 await self._fail(job, "Агент завершился без финального события")
                 return
             except Exception as e:
-                logger.exception("Агент упал при выполнении задачи %s", job.task.id)
-                await self._fail(job, f"{type(e).__name__}: {e}")
+                if job.task.private_calendar:
+                    logger.warning("Сбой в задаче календаря %s (%s)", job.task.id, type(e).__name__)
+                    await self._fail(job, "Не удалось обработать задачу календаря.")
+                else:
+                    logger.exception("Агент упал при выполнении задачи %s", job.task.id)
+                    await self._fail(job, f"{type(e).__name__}: {e}")
                 return
 
             if isinstance(event, RunFinished | RunFailed):
@@ -338,6 +399,16 @@ class AgentRuntime:
     async def _save_history(self, job: _Job, event: FinalEvent) -> None:
         if not event.new_messages:
             return
+        if job.task.private_calendar:
+            if job.calendar_model is not None and isinstance(event, RunFinished):
+                session_id = job.task.session_id
+                recent = self._recent_calendar(session_id)
+                if recent is None or recent.model != job.calendar_model:
+                    recent = self._calendar_history[session_id] = CalendarHistory(
+                        job.calendar_model
+                    )
+                recent.append(event.new_messages)
+            return
         try:
             await self._sessions.append(job.task.session_id, event.new_messages)
         except Exception:
@@ -345,6 +416,8 @@ class AgentRuntime:
 
     async def _emit(self, job: _Job, event: AgentEvent) -> None:
         job.handle.deliver(event)
+        if job.task.private_calendar:
+            return
         for sink in self._sinks:
             try:
                 await sink.handle(event)

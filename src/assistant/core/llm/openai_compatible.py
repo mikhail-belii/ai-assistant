@@ -31,7 +31,7 @@ from assistant.observability.attributes import (
     usage_attributes,
 )
 from assistant.observability.config import get_config
-from assistant.observability.context import current_call_purpose
+from assistant.observability.context import current_call_purpose, current_context
 from assistant.observability.redaction import mask_secrets
 
 logger = logging.getLogger(__name__)
@@ -182,7 +182,8 @@ class OpenAICompatibleClient:
             else current
         )
         span.set_attributes(attrs)
-        with trace.use_span(span, end_on_exit=owns_span):
+        private = current_context().private
+        with trace.use_span(span, end_on_exit=owns_span, record_exception=not private):
             try:
                 completion = await self._client.chat.completions.create(
                     model=settings.model,
@@ -210,7 +211,7 @@ class OpenAICompatibleClient:
             span.set_attribute("gen_ai.response.model", response.model)
 
             config = get_config()
-            if config.capture_content:
+            if config.capture_content and not private:
                 span.set_attribute(
                     "input.value",
                     mask_secrets(

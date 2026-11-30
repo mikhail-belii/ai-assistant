@@ -6,6 +6,7 @@ import logging
 import time
 from collections.abc import AsyncGenerator, Callable, Sequence
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from opentelemetry import trace
 from opentelemetry.trace import Status, StatusCode
@@ -13,6 +14,7 @@ from opentelemetry.util.types import AttributeValue
 
 from assistant.core.agent.control import RunCancelledError, RunControl
 from assistant.core.context import ContextManager, LLMSummarizer, estimate_tokens, raw_text_tokens
+from assistant.core.context.manager import SummaryState
 from assistant.core.contracts import (
     AgentEvent,
     ApprovalRequested,
@@ -25,6 +27,7 @@ from assistant.core.contracts import (
     LLMResponse,
     MemoryStore,
     Message,
+    RiskLevel,
     RunFailed,
     RunFinished,
     RunStarted,
@@ -93,6 +96,8 @@ class Agent:
         memory_store: MemoryStore | None = None,
         initial_tool_call: Callable[[Task], ToolCall | None] | None = None,
         response_filter: Callable[[str, set[str]], str] | None = None,
+        calendar_tools: frozenset[str] = frozenset(),
+        calendar_prompt: Callable[[], str] | None = None,
     ) -> None:
         if models is None and (llm is None or settings is None):
             raise ValueError("Агенту нужен либо реестр моделей (models), либо llm и settings")
@@ -110,6 +115,8 @@ class Agent:
         self._memory_store = memory_store
         self._initial_tool_call = initial_tool_call
         self._response_filter = response_filter
+        self._calendar_tools = calendar_tools
+        self._calendar_prompt = calendar_prompt
 
     @property
     def tools(self) -> ToolRegistry:
@@ -128,6 +135,8 @@ class Agent:
         task: Task,
         history: Sequence[Message] = (),
         control: RunControl | None = None,
+        *,
+        resolved_model: ResolvedModel | None = None,
     ) -> AsyncGenerator[AgentEvent]:
         control = control or RunControl()
         tracer = trace.get_tracer(__name__)
@@ -136,6 +145,7 @@ class Agent:
             session_id=task.session_id,
             source=task.source,
             interface=task.interface,
+            private=task.private_calendar,
         ):
             run_span = tracer.start_span(
                 "assistant.run",
@@ -147,7 +157,7 @@ class Agent:
             try:
                 try:
                     with trace.use_span(run_span, end_on_exit=False):
-                        model = self._resolve_model(task)
+                        model = resolved_model or self._resolve_model(task)
                         update_task_context(model=model.settings.model, model_profile=model.name)
                         logger.info(
                             "Выбрана модель %s (профиль %s)", model.settings.model, model.name
@@ -158,14 +168,93 @@ class Agent:
                     yield RunFailed(task_id=task.id, error=str(e), steps=0, usage=Usage())
                     return
 
+                available = [
+                    spec
+                    for spec in self._tools.specs()
+                    if (spec.name in self._calendar_tools) == task.private_calendar
+                ]
+                if task.private_calendar:
+                    if task.source != "owner" or not available:
+                        yield RunFinished(
+                            task_id=task.id,
+                            answer="Личный календарь доступен владельцу после подключения.",
+                            stop_reason="completed",
+                            steps=0,
+                            usage=Usage(),
+                            new_messages=[],
+                        )
+                        return
+                    destination = urlsplit(model.base_url)
+                    hostname = destination.hostname or "локальный профиль"
+                    if destination.scheme == "http" and hostname not in {
+                        "localhost",
+                        "127.0.0.1",
+                        "::1",
+                    }:
+                        yield RunFinished(
+                            task_id=task.id,
+                            answer="Для календаря выберите модель с HTTPS или локальную модель.",
+                            stop_reason="completed",
+                            steps=0,
+                            usage=Usage(),
+                            new_messages=[],
+                        )
+                        return
+                    access = ToolCall(
+                        id=f"{task.id}-calendar",
+                        name="calendar_access",
+                        arguments={"model": model.name, "host": hostname},
+                    )
+                    yield ApprovalRequested(
+                        task_id=task.id, step=0, call=access, risk=RiskLevel.DANGEROUS
+                    )
+                    try:
+                        decision = await control.guard(
+                            self._gate.ask(task, access, RiskLevel.DANGEROUS)
+                        )
+                    except RunCancelledError:
+                        yield RunFinished(
+                            task_id=task.id,
+                            answer="",
+                            stop_reason="cancelled",
+                            steps=0,
+                            usage=Usage(),
+                            new_messages=[],
+                        )
+                        return
+                    yield ApprovalResolved(
+                        task_id=task.id,
+                        step=0,
+                        call=access,
+                        approved=decision.approved,
+                        reason=decision.reason,
+                        decided_by="handler",
+                    )
+                    if not decision.approved:
+                        yield RunFinished(
+                            task_id=task.id,
+                            answer="Доступ к календарю отклонён.",
+                            stop_reason="completed",
+                            steps=0,
+                            usage=Usage(),
+                            new_messages=[],
+                        )
+                        return
+
                 with (
                     trace.use_span(run_span, end_on_exit=False),
                     tracer.start_as_current_span("assistant.context.build"),
                 ):
-                    system_prompt = await self._context.build_system_prompt(
-                        self._system_prompt, task
+                    system_prompt = (
+                        self._calendar_prompt()
+                        if task.private_calendar and self._calendar_prompt is not None
+                        else await self._context.build_system_prompt(self._system_prompt, task)
                     )
-                    memory_context = await self._context.build_memory_context(task)
+                    memory_context = (
+                        ""
+                        if task.private_calendar
+                        else await self._context.build_memory_context(task)
+                    )
                 yield RunStarted(
                     task_id=task.id,
                     text=task.text,
@@ -184,19 +273,31 @@ class Agent:
                     sandbox=self._sandbox,
                     memory_store=self._memory_store,
                 )
-                specs = self._tools.specs()
+                specs = available
                 overhead = raw_text_tokens(
                     json.dumps([s.model_dump() for s in specs], ensure_ascii=False)
                 )
                 if memory_context:
                     overhead += estimate_tokens([Message.system(memory_context)])
-                summary_state = self._context.initial_state(task.session_id, history)
-                summarizer = self._make_summarizer(model) if self._summarize else None
+                summary_state = (
+                    SummaryState()
+                    if task.private_calendar
+                    else self._context.initial_state(task.session_id, history)
+                )
+                summarizer = (
+                    self._make_summarizer(model)
+                    if self._summarize and not task.private_calendar
+                    else None
+                )
                 usage = Usage()
                 step = 0
                 provider = provider_from_base_url(model.base_url)
                 update_task_context(provider=provider)
-                initial_call = self._initial_tool_call(task) if self._initial_tool_call else None
+                initial_call = (
+                    self._initial_tool_call(task)
+                    if self._initial_tool_call and not task.private_calendar
+                    else None
+                )
                 used_tools: set[str] = {initial_call.name} if initial_call else set()
 
                 try:
@@ -330,7 +431,11 @@ class Agent:
                                 if llm_error is not None:
                                     yield RunFailed(
                                         task_id=task.id,
-                                        error=f"{type(llm_error).__name__}: {llm_error}",
+                                        error=(
+                                            "Выбранная модель не обработала запрос к календарю."
+                                            if task.private_calendar
+                                            else f"{type(llm_error).__name__}: {llm_error}"
+                                        ),
                                         steps=step,
                                         usage=usage,
                                         new_messages=repair_history(new_messages),
@@ -343,7 +448,7 @@ class Agent:
                                 )
                                 reply = response.message
                                 reasoning = response.reasoning
-                                if self._response_filter is not None:
+                                if self._response_filter is not None and not task.private_calendar:
                                     used_tools.update(call.name for call in reply.tool_calls)
                                     reply = reply.model_copy(
                                         update={
@@ -382,10 +487,31 @@ class Agent:
                                 yield ToolCallStarted(task_id=task.id, step=step, call=call)
 
                             refused: dict[int, ToolResult] = {}
+                            calls = list(reply.tool_calls)
                             risks: dict[str, str] = {}
-                            for index, call in enumerate(reply.tool_calls):
+                            for index, call in enumerate(calls):
+                                if (call.name in self._calendar_tools) != task.private_calendar:
+                                    reason = (
+                                        "В этой задаче разрешены только инструменты календаря."
+                                        if task.private_calendar
+                                        else "Доступ к личному календарю требует /calendar ask."
+                                    )
+                                    refused[index] = ToolResult.error(reason)
+                                    continue
                                 tool = self._tools.get(call.name)
                                 risk = tool.risk if tool is not None else None
+                                calendar_write = (
+                                    task.private_calendar and risk == RiskLevel.DANGEROUS
+                                )
+                                if calendar_write:
+                                    args = self._tools.validate_arguments(call)
+                                    if isinstance(args, ToolResult):
+                                        refused[index] = args
+                                        continue
+                                    call = call.model_copy(
+                                        update={"arguments": args.model_dump(mode="json")}
+                                    )
+                                    calls[index] = call
                                 if risk is not None:
                                     risks[call.name] = str(risk)
                                 with (
@@ -400,7 +526,9 @@ class Agent:
                                         },
                                     )
                                     with trace.use_span(approval_span, end_on_exit=False):
-                                        verdict = self._gate.evaluate(task, call, risk)
+                                        verdict = self._gate.evaluate(
+                                            task, call, risk, require_approval=calendar_write
+                                        )
                                     approval_span.set_attribute(
                                         "assistant.approval.decided_by", "policy"
                                     )
@@ -474,14 +602,12 @@ class Agent:
                                             self._execute(
                                                 call, ctx, refused.get(i), risks.get(call.name)
                                             )
-                                            for i, call in enumerate(reply.tool_calls)
+                                            for i, call in enumerate(calls)
                                         )
                                     )
                                 )
 
-                            for call, (result, duration_ms) in zip(
-                                reply.tool_calls, outcomes, strict=True
-                            ):
+                            for call, (result, duration_ms) in zip(calls, outcomes, strict=True):
                                 if prefetched:
                                     # У предварительного вызова нет message от модели.
                                     evidence = json.dumps(
@@ -519,7 +645,8 @@ class Agent:
                         new_messages=repair_history(new_messages),
                     )
                 finally:
-                    self._context.remember(task.session_id, summary_state, messages)
+                    if not task.private_calendar:
+                        self._context.remember(task.session_id, summary_state, messages)
             finally:
                 run_span.end()
 
@@ -569,6 +696,8 @@ class Agent:
         refused: ToolResult | None,
         risk: str | None = None,
     ) -> tuple[ToolResult, int]:
+        if ctx.task.private_calendar and refused is not None:
+            return refused, 0
         attributes: dict[str, AttributeValue] = {"assistant.tool.name": call.name}
         if risk:
             attributes["assistant.tool.risk"] = risk

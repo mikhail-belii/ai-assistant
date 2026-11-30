@@ -25,6 +25,8 @@ class ContextFilter(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         context = current_context()
+        if context.private:
+            return False
         trace_id, span_id = trace_ids()
         record.task_id = context.task_id or ""
         record.session_id = context.session_id or ""

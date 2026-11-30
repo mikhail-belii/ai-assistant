@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import Iterable, Sequence
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from assistant.core.contracts import (
     Tool,
@@ -60,6 +60,9 @@ class ToolRegistry:
             raise DuplicateToolError(f"Инструмент '{tool.name}' уже зарегистрирован")
         self._tools[tool.name] = tool
 
+    def unregister(self, name: str) -> None:
+        self._tools.pop(name, None)
+
     def get(self, name: str) -> Tool[Any] | None:
         return self._tools.get(name)
 
@@ -70,7 +73,7 @@ class ToolRegistry:
     def specs(self) -> list[ToolSpec]:
         return [tool.spec() for tool in self._tools.values()]
 
-    async def execute(self, call: ToolCall, ctx: ToolContext) -> ToolResult:
+    def validate_arguments(self, call: ToolCall) -> BaseModel | ToolResult:
         tool = self._tools.get(call.name)
         if tool is None:
             available = ", ".join(self._tools) or "нет"
@@ -84,10 +87,15 @@ class ToolRegistry:
             )
 
         try:
-            args = tool.args_model.model_validate(call.arguments)
+            return tool.args_model.model_validate(call.arguments)
         except ValidationError as e:
             return ToolResult.error(f"Некорректные аргументы для '{call.name}': {_short(e)}")
 
+    async def execute(self, call: ToolCall, ctx: ToolContext) -> ToolResult:
+        args = self.validate_arguments(call)
+        if isinstance(args, ToolResult):
+            return args
+        tool = self._tools[call.name]
         try:
             result = await asyncio.wait_for(tool.run(args, ctx), timeout=self._timeout_s)
         except TimeoutError:
