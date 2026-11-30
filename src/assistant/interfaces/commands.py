@@ -10,6 +10,7 @@ from typing import Protocol
 
 from pydantic import ValidationError
 
+from assistant.calendar_privacy import explicit_calendar_question
 from assistant.core.contracts import Message
 from assistant.core.models import (
     ModelProfile,
@@ -20,8 +21,23 @@ from assistant.core.models import (
     generate_secret_key,
 )
 from assistant.core.runtime import AgentRuntime
+from assistant.google_calendar import (
+    CalendarCredentials,
+    CalendarError,
+    GoogleCalendar,
+    calendar_token_file,
+)
 from assistant.harness import DockerSandbox
 from assistant.interfaces.display import OutputCategory, OutputFilter, parse_switch
+from assistant.interfaces.google_calendar_auth import (
+    CALENDAR_API_SETUP,
+    CONSENT_NOTICE,
+    PERSONAL_SETUP,
+    authorize_calendar,
+    has_calendar_client,
+    prepare_calendar_settings,
+    revoke_calendar,
+)
 from assistant.observability.usage import get_usage_store
 from assistant.skills.invocation import skill_request, web_research_query
 
@@ -54,8 +70,9 @@ Handler = Callable[[str, ChatState, Prompter], Awaitable[None]]
 
 
 class CommandHandler:
-    def __init__(self, runtime: AgentRuntime) -> None:
+    def __init__(self, runtime: AgentRuntime, *, local_calendar: bool = True) -> None:
         self._runtime = runtime
+        self._local_calendar = local_calendar
         self._commands: dict[str, tuple[Handler, str]] = {
             "/help": (self._help, "список команд"),
             "/models": (self._models, "доступные модели"),
@@ -70,6 +87,10 @@ class CommandHandler:
             "/usage": (self._usage, "учёт токенов за today/7d: /usage [today|7d]"),
             "/show": (self._show, "видимость системных выводов: /show [категория] [on|off]"),
             "/sandbox": (self._sandbox, "песочница: образ Docker: /sandbox [образ|check|suggest]"),
+            "/calendar": (
+                self._calendar,
+                "подключение Google Calendar: /calendar [status|connect|disconnect]",
+            ),
         }
 
     @property
@@ -78,6 +99,8 @@ class CommandHandler:
 
     @staticmethod
     def is_command(text: str) -> bool:
+        if explicit_calendar_question(text) is not None:
+            return False
         request = skill_request(text)
         if request and request[0] and request[0] != "web-research":
             return False
@@ -110,6 +133,100 @@ class CommandHandler:
         await io.say(
             "Использование: /skill <имя> [задача]. Для web-research нужен запрос до 400 символов."
         )
+
+    async def _calendar(self, argument: str, state: ChatState, io: Prompter) -> None:
+        calendar = self._runtime.calendar
+        if calendar is None:
+            await io.say("Инструменты Google Calendar отключены в настройках ассистента.")
+            return
+        action = argument.lower() or ("connect" if self._local_calendar else "status")
+        if action == "status":
+            if calendar.client is not None:
+                await io.say("Подключение Google Calendar сохранено. Можно запросить расписание.")
+            else:
+                await io.say("Google Calendar пока не подключён. Введите /calendar в консоли.")
+            return
+        if action not in {"connect", "disconnect"}:
+            await io.say(
+                "Команды календаря — /calendar connect, /calendar status, /calendar disconnect, "
+                "/calendar ask <вопрос>."
+            )
+            return
+        if not self._local_calendar:
+            await io.say(f"Выполните /calendar {action} в консоли на компьютере с ассистентом.")
+            return
+        if not await self._calendar_idle():
+            await io.say("Дождитесь завершения текущих задач и повторите команду.")
+            return
+
+        try:
+            if action == "connect":
+                calendar.check_tool_names()
+                client_file = None
+                if not has_calendar_client(calendar.settings):
+                    await io.say(
+                        f"Для личного календаря откройте настройки Google\n{PERSONAL_SETUP}\n"
+                        "Выберите Desktop app, скачайте JSON и включите Google Calendar API\n"
+                        f"{CALENDAR_API_SETUP}"
+                    )
+                    path = (await io.ask("Путь к скачанному JSON", secret=True)).strip().strip('"')
+                    if not path or path.lower() in {"отмена", "cancel", "/cancel"}:
+                        raise WizardCancelled
+                    client_file = Path(path)
+                await io.say(CONSENT_NOTICE)
+                if (
+                    await io.ask("Подключить Google Calendar? [да/нет]")
+                ).strip().lower() not in YES:
+                    raise WizardCancelled
+                calendar.settings = await asyncio.to_thread(
+                    prepare_calendar_settings, calendar.settings, client_file
+                )
+                credentials = CalendarCredentials.from_settings(calendar.settings)
+                await io.say("Открываю Google. Выберите аккаунт и подтвердите доступ в браузере.")
+                refresh_token = await authorize_calendar(credentials)
+                if not await self._calendar_idle():
+                    raise CalendarError(
+                        "Дождитесь завершения текущих задач и повторите подключение."
+                    )
+                credentials.save(refresh_token)
+                calendar.activate(GoogleCalendar(credentials))
+                self._runtime.forget_calendar_history()
+                await io.say("Google Calendar подключён. Попробуйте спросить, что у вас завтра.")
+            else:
+                if not calendar_token_file(calendar.settings).is_file():
+                    await io.say("Google Calendar уже отключён.")
+                    return
+                if (
+                    await io.ask("Отозвать доступ к Google Calendar? [да/нет]")
+                ).strip().lower() not in YES:
+                    raise WizardCancelled
+                if not await self._calendar_idle():
+                    raise CalendarError(
+                        "Дождитесь завершения текущих задач и повторите отключение."
+                    )
+                credentials = CalendarCredentials.from_settings(calendar.settings)
+                previous = calendar.client
+                calendar.deactivate()
+                try:
+                    await revoke_calendar(credentials)
+                finally:
+                    if previous is not None and credentials.token_file.is_file():
+                        calendar.activate(previous)
+                self._runtime.forget_calendar_history()
+                await io.say("Доступ к Google Calendar отозван.")
+        except CalendarError as exc:
+            await io.say(str(exc))
+        except (OSError, ValueError):
+            await io.say("Не удалось применить локальные настройки Google Calendar.")
+
+    async def _calendar_idle(self) -> bool:
+        if self._runtime.is_idle():
+            return True
+        try:
+            await asyncio.wait_for(self._runtime.wait_idle(), timeout=2)
+        except TimeoutError:
+            return False
+        return self._runtime.is_idle()
 
     async def _models(self, argument: str, state: ChatState, io: Prompter) -> None:
         infos = self.registry.profiles()
@@ -152,6 +269,7 @@ class CommandHandler:
 
     async def _new(self, argument: str, state: ChatState, io: Prompter) -> None:
         await self._runtime.sessions.clear(state.session_id)
+        self._runtime.forget_calendar_history(state.session_id)
         self._runtime.agent.context.forget(state.session_id)
         await io.say("История этого чата очищена.")
 

@@ -7,7 +7,7 @@
 | Файл | Ключевые сущности | Назначение |
 |---|---|---|
 | `messages.py` | `Role`, `Message`, `ToolCall`, `Usage`, `GenerationSettings`, `LLMResponse` | сообщения диалога, использование токенов |
-| `tasks.py` | `Task`, `TaskSource` (`owner`/`autonomous`), `Budget` | задача и лимиты |
+| `tasks.py` | `Task`, `TaskSource` (`owner`/`autonomous`), `Budget` | задача, лимиты и признак приватного календарного поручения |
 | `tools.py` | `Tool`, `ToolSpec`, `ToolResult`, `ToolContext`, `ToolError`, `RiskLevel` (SAFE/WRITE/DANGEROUS), `ToolProvider` | контракт инструмента |
 | `events.py` | `AgentEvent` (union с discriminator `type`), `EventSink`, `AGENT_EVENT_ADAPTER` | все события запуска |
 | `llm.py` | `LLMClient` (Protocol), `LLMError` | контракт LLM-клиента |
@@ -102,6 +102,7 @@
 | `display.py` | `OutputCategory`, `OutputFilter`, `parse_switch` | категории системных выводов и их видимость (команда `/show`) |
 | `telegram.py` | `TelegramInterface`, `TelegramPrompter`, `send_text` | бот: обработка сообщений, inline-подтверждения (`approval:` callbacks) |
 | `approval_prompt.py` | `format_approval` | общий текст запроса разрешения для консоли и Telegram |
+| `google_calendar_auth.py` | `authorize_calendar`, `prepare_calendar_settings`, `revoke_calendar` | мастер `/calendar`, импорт Desktop JSON и локальный OAuth |
 | `telegram_smoke.py` | `run`, `main` | проверочный бот (отвечает на `/start`) |
 
 ## tools_builtin — встроенные инструменты
@@ -109,7 +110,7 @@
 | Инструмент | Файл | Риск | Назначение |
 |---|---|---|---|
 | `list_files` | `filesystem.py` | SAFE | список файлов, скрывает служебные |
-| `read_file` | `filesystem.py` | SAFE | чтение файла, запрет секретов, ограничение workdir |
+| `read_file` | `filesystem.py` | SAFE | чтение файлов проекта, запрет доступа к секретам и данным ассистента |
 | `run_command` | `shell.py` | DANGEROUS | команда оболочки в workdir |
 | `remember` | `memory.py` | SAFE | сохранить факт в память |
 | `forget` | `memory.py` | SAFE | удалить записи по тексту |
@@ -118,8 +119,22 @@
 | `web_read` | `web.py` | SAFE | чтение страниц, извлечение фрагментов |
 | `create_reminder`, `cancel_reminder` | `reminders.py` | WRITE | поставить или отменить напоминание владельца. При создании возвращает текст подтверждения для владельца |
 | `list_reminders` | `reminders.py` | SAFE | получить активные напоминания владельца |
+| `calendar_list_events`, `calendar_find_free_time`, `calendar_get_series` | `calendar.py` | SAFE | расписание, свободные интервалы и проверка серии владельца |
+| `calendar_create_event`, `calendar_cancel_event` | `calendar.py` | DANGEROUS | создание события или серии, отмена одного события или всей серии |
 | — | `web_pages.py` | — | `read_page`, `WebPage`, HTML-парсер, SSRF-защита |
 | — | `web_safety.py` | — | `WebSafetyPolicy`: профили, домены, скрытие секретов |
+
+## google_calendar.py
+
+`GoogleCalendar` работает с Calendar API через OAuth. `CalendarCredentials`
+хранит токен обновления в файле, зашифрованном через существующий `SecretBox`.
+`CalendarConnection` в `tools_builtin/calendar.py` включает инструменты
+в общем реестре после подключения и убирает их при отзыве доступа.
+
+## calendar_privacy.py
+
+Распознаёт запросы календаря, фильтрует старые календарные реплики при
+чтении истории и хранит недавние приватные обращения в памяти.
 
 ## skills — каталог скиллов
 

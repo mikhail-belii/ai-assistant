@@ -295,7 +295,7 @@ async def console_loop(runtime: AgentRuntime) -> None:
     state = ChatState(session_id=CLI_SESSION_ID)
     renderer = ConsoleRenderer(state.outputs)
 
-    history = await runtime.sessions.load(state.session_id)
+    history = await runtime.load_history(state.session_id)
     renderer.startup(commands.current_model(state) or "не настроена", len(history))
     renderer.show_history(history)
     print()

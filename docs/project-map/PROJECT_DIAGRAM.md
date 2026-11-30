@@ -29,6 +29,7 @@ flowchart TB
 
     runtime -->|"события"| sinks["EventSink<br/>JsonlTracer, отчёты, бот"]
     runtime -->|"запуск и остановка"| reminders["ReminderService<br/>расписание в SQLite"]
+    runtime -->|"приватный режим"| calendarContext["Временный контекст календаря"]
     reminders -->|"уведомление"| owner
     sinks -->|"при включении"| otel["Observability<br/>OTel: спаны, метрики, логи"]
     otel --> collector["OTel Collector"]
@@ -36,6 +37,9 @@ flowchart TB
     collector --> prom["Prometheus → Grafana (метрики)"]
     models --> llm["LLM-провайдеры<br/>Ollama, DeepSeek, ..."]
     tools["Инструменты<br/>tools_builtin + MCP"] -->|ToolProvider| registry
+    tools --> calendar["GoogleCalendar<br/>OAuth-токены и REST-клиент"]
+    owner -->|"локальная команда /calendar"| calendar
+    calendar --> google["Google Calendar API"]
     skills["Скиллы<br/>skills/*/SKILL.md"] -->|SkillCatalog| context
     memory["Память<br/>ChromaMemoryStore"] -->|MemoryStore| context
 ```
@@ -77,7 +81,11 @@ sequenceDiagram
         end
         AG-->>SK: события (run_started, llm_responded, tool_call_*, ...)
     end
-    RT->>RT: sessions.append(new_messages)
+    alt обычная задача
+        RT->>RT: sessions.append(new_messages)
+    else приватный календарь
+        RT->>RT: сохранить временный контекст профиля модели
+    end
     RT-->>UI: RunFinished/RunFailed
 ```
 

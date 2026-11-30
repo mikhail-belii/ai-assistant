@@ -39,11 +39,13 @@ class ApprovalGate:
             "в автономном режиме опасные действия запрещены"
         )
 
-    def evaluate(self, task: Task, call: ToolCall, risk: RiskLevel | None) -> Verdict:
+    def evaluate(
+        self, task: Task, call: ToolCall, risk: RiskLevel | None, *, require_approval: bool = False
+    ) -> Verdict:
         policy = self._policies.for_task(task)
         if not policy.is_tool_permitted(call.name):
             return Verdict("deny", f"инструмент '{call.name}' запрещён политикой для этой задачи")
-        if risk is not None and policy.needs_approval(risk):
+        if risk is not None and (require_approval or policy.needs_approval(risk)):
             return Verdict("ask")
         return Verdict("allow")
 

@@ -40,6 +40,8 @@ class Settings(BaseSettings):
     telegram_bot_token: SecretStr | None = None
     telegram_owner_id: int | None = None
     reminder_timezone: str = "Asia/Tomsk"
+    google_calendar_client_id: str | None = None
+    google_calendar_client_secret: SecretStr | None = None
     env_file_path: Path | None = Path(".env")
 
     workdir: Path = Path(".")

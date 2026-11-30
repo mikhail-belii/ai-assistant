@@ -92,3 +92,16 @@ async def test_service_folders_are_hidden(registry: ToolRegistry, ctx: ToolConte
     result = await registry.execute(call("list_files"), ctx)
 
     assert result.content.splitlines() == ["README.md", "src/"]
+
+
+@pytest.mark.parametrize("name", [".assistant", "custom_data"])
+async def test_application_data_is_inaccessible_to_file_tools(ctx: ToolContext, name: str) -> None:
+    data = ctx.workdir / name
+    data.mkdir()
+    (data / "sessions.db").write_text("private", encoding="utf-8")
+    registry = ToolRegistry([ListFilesTool(data), ReadFileTool(data)])
+
+    for request in (call("list_files", path=name), call("read_file", path=f"{name}/sessions.db")):
+        result = await registry.execute(request, ctx)
+        assert result.is_error
+        assert "private" not in result.content

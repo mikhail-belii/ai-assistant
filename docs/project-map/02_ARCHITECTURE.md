@@ -34,6 +34,15 @@ pydantic-моделей внутри `contracts/`), что позволяет п
 - **ReminderService** (`reminders.py`) — запускается вместе с `AgentRuntime`,
   читает расписание из SQLite и доставляет уведомления через консоль или Telegram.
   Канал по умолчанию берётся из `Task.interface`.
+- **GoogleCalendar** (`google_calendar.py`) — обращается к основному календарю
+  по OAuth. `tools_builtin/calendar.py` обрабатывает поручения владельца,
+  а `ApprovalGate` запрашивает согласие перед любой записью.
+  Команда `/calendar` в консоли запускает авторизацию и обновляет набор
+  инструментов общего рантайма.
+- **Приватный режим календаря** (`calendar_privacy.py`) — рантайм отмечает
+  календарные поручения, а агент запрашивает согласие перед обращением к модели.
+  В этом режиме разрешены только календарные инструменты, а контекст хранится
+  временно в памяти и относится к одному профилю модели.
 - **Agent** (`core/agent/loop.py`) — агентный цикл. Владеет `ToolRegistry`,
   `ContextManager`, `ApprovalGate`, `Sandbox`, `MemoryStore`, `ModelResolver`,
   `response_filter`. `run(task, history, control)` — асинхронный генератор событий.
@@ -83,6 +92,7 @@ flowchart TB
         MEM["ChromaMemoryStore<br/>+ OpenAICompatibleEmbedder"]
         SK["DirectorySkillCatalog"]
         REM["ReminderService<br/>расписание в SQLite"]
+        GC["GoogleCalendar<br/>OAuth и REST-клиент"]
     end
 
     subgraph Out["Внешний мир"]
@@ -90,6 +100,7 @@ flowchart TB
         EMB["Embedding API"]
         WEB["Brave / Tavily<br/>резерв Bing RSS + Mwmbl"]
         TGAPI["Telegram Bot API"]
+        GCAPI["Google Calendar API"]
     end
 
     CLI -->|"Task"| RT
@@ -105,6 +116,10 @@ flowchart TB
     AG --> MEM
     TR --> TB
     TB --> REM
+    TB --> GC
+    GC --> GCAPI
+    CLI -->|"подключение через /calendar"| GC
+    RT -->|"приватные поручения"| GC_CTX["Временный контекст календаря"]
     REM --> CLI
     REM --> TGAPI
     CM --> SK

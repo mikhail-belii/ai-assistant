@@ -9,6 +9,8 @@ wheels/
 # Virtual environments
 .venv
 .env
+/.env.calendar.*
+/auth_connect.log
 /.env.models.toml
 
 .assistant/

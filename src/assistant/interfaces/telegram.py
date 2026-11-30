@@ -7,7 +7,13 @@ from uuid import uuid4
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import TelegramAPIError
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    LinkPreviewOptions,
+    Message,
+)
 
 from assistant.core.contracts import ApprovalHandler, Decision, RiskLevel, RunFailed, Task, ToolCall
 from assistant.core.runtime import AgentRuntime
@@ -18,9 +24,15 @@ from assistant.observability import set_interface
 _TEXT_CHUNK_SIZE = 2000  # Leave room for supplementary Unicode characters.
 
 
-async def send_text(bot: Bot, chat_id: int, text: str) -> None:
+async def send_text(bot: Bot, chat_id: int, text: str, *, private: bool = False) -> None:
     for offset in range(0, len(text), _TEXT_CHUNK_SIZE):
-        await bot.send_message(chat_id, text[offset : offset + _TEXT_CHUNK_SIZE])
+        chunk = text[offset : offset + _TEXT_CHUNK_SIZE]
+        if private:
+            await bot.send_message(
+                chat_id, chunk, link_preview_options=LinkPreviewOptions(is_disabled=True)
+            )
+        else:
+            await bot.send_message(chat_id, chunk)
 
 
 class TelegramPrompter:
@@ -79,7 +91,7 @@ class TelegramInterface:
     def _message_handler(
         self, runtime: AgentRuntime, state: ChatState
     ) -> Callable[[Message], Coroutine[None, None, None]]:
-        commands = CommandHandler(runtime)
+        commands = CommandHandler(runtime, local_calendar=False)
 
         async def handle(message: Message) -> None:
             set_interface("telegram")
@@ -95,11 +107,20 @@ class TelegramInterface:
                 elif name == "/help":
                     await message.answer(
                         "Команды Telegram: /start, /help, /models, /model, /check, /new, "
-                        "/usage, /show.\n"
+                        "/usage, /show, /calendar.\n"
                         "Скиллы: /skill <имя> [задача], "
                         "например /skill web-research <запрос>."
                     )
-                elif name in {"/models", "/model", "/check", "/new", "/usage", "/skill", "/show"}:
+                elif name in {
+                    "/models",
+                    "/model",
+                    "/check",
+                    "/new",
+                    "/usage",
+                    "/skill",
+                    "/show",
+                    "/calendar",
+                }:
                     if name == "/new" and not runtime.is_idle():
                         await message.answer("Дождись завершения задач перед очисткой истории.")
                         return
@@ -122,7 +143,12 @@ class TelegramInterface:
                 if isinstance(result, RunFailed):
                     await message.answer(f"Задача завершилась ошибкой. Трейс: {task.id}")
                 else:
-                    await send_text(self.bot, chat_id, result.answer or "Задача завершена.")
+                    await send_text(
+                        self.bot,
+                        chat_id,
+                        result.answer or "Задача завершена.",
+                        private=handle.task.private_calendar,
+                    )
             finally:
                 self._chats.pop(task.id, None)
 
@@ -150,9 +176,22 @@ class TelegramInterface:
             question = "Разрешить это действие?"
             prompt = f"{details}\n\n{question}"
             if len(prompt) > _TEXT_CHUNK_SIZE:
-                await send_text(self.bot, chat_id, f"Запрос {key[:8]}\n\n{details}")
+                await send_text(
+                    self.bot,
+                    chat_id,
+                    f"Запрос {key[:8]}\n\n{details}",
+                    private=task.private_calendar,
+                )
                 prompt = f"{question} Запрос {key[:8]}"
-            message = await self.bot.send_message(chat_id, prompt, reply_markup=keyboard)
+            if task.private_calendar:
+                message = await self.bot.send_message(
+                    chat_id,
+                    prompt,
+                    reply_markup=keyboard,
+                    link_preview_options=LinkPreviewOptions(is_disabled=True),
+                )
+            else:
+                message = await self.bot.send_message(chat_id, prompt, reply_markup=keyboard)
             return await asyncio.wait_for(future, timeout=120)
         except TimeoutError:
             return Decision.deny("Владелец не ответил вовремя.")
