@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import AsyncGenerator, Callable, Coroutine
 from contextlib import asynccontextmanager, suppress
 from uuid import uuid4
@@ -22,6 +23,7 @@ from assistant.interfaces.commands import ChatState, CommandHandler
 from assistant.observability import set_interface
 
 _TEXT_CHUNK_SIZE = 2000  # Leave room for supplementary Unicode characters.
+logger = logging.getLogger(__name__)
 
 
 async def send_text(bot: Bot, chat_id: int, text: str, *, private: bool = False) -> None:
@@ -67,16 +69,7 @@ class TelegramInterface:
         self.dispatcher.callback_query.register(
             self._confirm, F.from_user.id == self.owner_id, F.data.startswith("approval:")
         )
-        identity = await self.bot.get_me()
-        print(f"Telegram: https://t.me/{identity.username}")
-        polling = asyncio.create_task(
-            self.dispatcher.start_polling(  # pyright: ignore[reportUnknownMemberType]
-                self.bot,
-                handle_signals=False,
-                close_bot_session=False,
-                allowed_updates=["message", "callback_query"],
-            )
-        )
+        polling = asyncio.create_task(self._run_polling())
         try:
             yield
         finally:
@@ -87,6 +80,19 @@ class TelegramInterface:
                     polling.cancel()
             with suppress(asyncio.CancelledError):
                 await polling
+
+    async def _run_polling(self) -> None:
+        try:
+            identity = await self.bot.me()
+            logger.info("Telegram: https://t.me/%s", identity.username)
+            await self.dispatcher.start_polling(  # pyright: ignore[reportUnknownMemberType]
+                self.bot,
+                handle_signals=False,
+                close_bot_session=False,
+                allowed_updates=["message", "callback_query"],
+            )
+        except (TelegramAPIError, OSError) as exc:
+            logger.warning("Telegram недоступен (%s). CLI продолжает работу.", type(exc).__name__)
 
     def _message_handler(
         self, runtime: AgentRuntime, state: ChatState

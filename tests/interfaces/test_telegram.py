@@ -3,18 +3,47 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 from aiogram import Bot
+from aiogram.exceptions import TelegramNetworkError
+from aiogram.methods import GetMe
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from pytest import mark
 
 from assistant.app import Plugins, build_runtime
 from assistant.config import Settings
-from assistant.core.contracts import RiskLevel, Task
+from assistant.core.contracts import RiskLevel, RunFinished, Task
 from assistant.core.tools import StaticToolProvider
 from assistant.interfaces.cli import CLI_SESSION_ID
 from assistant.interfaces.commands import ChatState
 from assistant.interfaces.telegram import TelegramInterface
 from assistant.liquipedia import LiquipediaClient
 from assistant.testing import DangerousEchoTool, FakeLLMClient, call, reply_text, reply_tool_calls
+
+
+async def test_cli_task_completes_while_telegram_connects_and_after_failure(tmp_path: Path) -> None:
+    connecting = asyncio.Event()
+    fail_connection = asyncio.Event()
+
+    async def unavailable() -> None:
+        connecting.set()
+        await fail_connection.wait()
+        raise TelegramNetworkError(method=GetMe(), message="offline")
+
+    bot = Mock(spec=Bot, me=AsyncMock(side_effect=unavailable))
+    telegram = TelegramInterface(bot, owner_id=42, console_approval=Mock())
+    runtime = await build_runtime(
+        Settings.load(None, workdir=tmp_path, memory_enabled=False),
+        Plugins(llm=FakeLLMClient([reply_text("first"), reply_text("second")])),
+    )
+    async with asyncio.timeout(5), runtime, telegram.polling(runtime, CLI_SESSION_ID):
+        await connecting.wait()
+        first = await runtime.submit(Task(text="hello", session_id=CLI_SESSION_ID))
+        result = await first.result()
+        assert isinstance(result, RunFinished) and result.answer == "first"
+        fail_connection.set()
+        await asyncio.sleep(0)
+        second = await runtime.submit(Task(text="continue", session_id=CLI_SESSION_ID))
+        result = await second.result()
+        assert isinstance(result, RunFinished) and result.answer == "second"
 
 
 async def test_dota2_tournament_in_cli_and_schedule_followup_in_telegram(tmp_path: Path) -> None:

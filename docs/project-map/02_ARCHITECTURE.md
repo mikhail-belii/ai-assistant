@@ -166,3 +166,7 @@ flowchart TB
 | `harness/approvals.py` | `core.contracts`, `harness.policy` | подтверждения |
 | `memory/store.py` | `core.contracts`, `memory.embedder`, `chromadb` | память |
 | `tools_builtin/web.py` | `core.contracts`, `tools_builtin.web_pages`, `tools_builtin.web_safety` | веб-поиск |
+
+## MCP stdio tools
+
+The runtime can register explicitly configured local MCP servers via `McpStdioToolProvider`. It uses newline-delimited JSON-RPC over subprocess stdin/stdout, retrieves paginated tool definitions during startup, then creates a fresh session per call to ensure process cleanup. This provider is configured from `Settings.mcp_servers` and included by `build_runtime` for both interfaces.
