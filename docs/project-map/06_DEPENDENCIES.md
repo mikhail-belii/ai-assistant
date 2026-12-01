@@ -36,6 +36,7 @@
 | Tavily | Search API | веб-поиск | `ASSISTANT_WEB_TAVILY_API_KEY` |
 | Bing | RSS search | веб-поиск | без ключа (`adlt=strict`) |
 | Mwmbl | HTTP JSON API | веб-поиск | без ключа |
+| Liquipedia | MCP stdio через `liquipedia-dota2-mcp@0.1.0` | расписание и турниры Dota 2 | Node.js 22+, `ASSISTANT_DOTA2_USER_AGENT` |
 
 ## Файлы конфигурации
 

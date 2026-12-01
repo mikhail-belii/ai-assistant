@@ -121,6 +121,7 @@
 | `list_reminders` | `reminders.py` | SAFE | получить активные напоминания владельца |
 | `calendar_list_events`, `calendar_find_free_time`, `calendar_get_series` | `calendar.py` | SAFE | расписание, свободные интервалы и проверка серии владельца |
 | `calendar_create_event`, `calendar_cancel_event` | `calendar.py` | DANGEROUS | создание события или серии, отмена одного события или всей серии |
+| `search_dota2_entities`, `get_dota2_tournament`, `list_dota2_matches` | `dota2.py` | SAFE | поиск турнира или команды, детали турнира и матчи через Liquipedia MCP |
 | — | `web_pages.py` | — | `read_page`, `WebPage`, HTML-парсер, SSRF-защита |
 | — | `web_safety.py` | — | `WebSafetyPolicy`: профили, домены, скрытие секретов |
 
@@ -135,6 +136,11 @@
 
 Распознаёт запросы календаря, фильтрует старые календарные реплики при
 чтении истории и хранит недавние приватные обращения в памяти.
+
+## liquipedia.py
+
+`LiquipediaClient` запускает локальный сервер, устанавливает MCP-сессию и
+передаёт только три операции чтения. При остановке рантайм закрывает процесс.
 
 ## skills — каталог скиллов
 
