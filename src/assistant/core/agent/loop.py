@@ -130,6 +130,10 @@ class Agent:
     def sandbox(self) -> Sandbox | None:
         return self._sandbox
 
+    def set_sandbox(self, sandbox: Sandbox | None) -> None:
+        """Подменить песочницу на лету (например, переключить local/docker)."""
+        self._sandbox = sandbox
+
     async def run(
         self,
         task: Task,

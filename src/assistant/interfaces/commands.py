@@ -10,7 +10,9 @@ from typing import Protocol
 
 from pydantic import ValidationError
 
+from assistant.app.bootstrap import build_sandbox
 from assistant.calendar_privacy import explicit_calendar_question
+from assistant.config import Settings
 from assistant.core.contracts import Message
 from assistant.core.models import (
     ModelProfile,
@@ -21,6 +23,7 @@ from assistant.core.models import (
     generate_secret_key,
 )
 from assistant.core.runtime import AgentRuntime
+from assistant.env_file import ConfigWriteError, write_env_values
 from assistant.google_calendar import (
     CalendarCredentials,
     CalendarError,
@@ -46,6 +49,102 @@ DEFAULT_CONTEXT_WINDOW = 8192
 MAX_ATTEMPTS = 3
 YES = frozenset({"y", "yes", "д", "да"})
 
+_TRUE = frozenset({"true", "1", "yes", "on", "да", "вкл"})
+_FALSE = frozenset({"false", "0", "no", "off", "нет", "выкл"})
+_LEVELS = {
+    "debug": logging.DEBUG,
+    "info": logging.INFO,
+    "warning": logging.WARNING,
+    "error": logging.ERROR,
+    "critical": logging.CRITICAL,
+}
+
+
+@dataclass(frozen=True)
+class ConfigSetting:
+    """Пользовательская настройка, которую можно менять командой /config."""
+
+    name: str
+    label: str
+    kind: str  # choice | bool | int | float | str
+    choices: tuple[str, ...] = ()
+    restart: bool = True
+    help: str = ""
+
+
+CONFIG_SETTINGS: dict[str, ConfigSetting] = {
+    "sandbox_backend": ConfigSetting(
+        "sandbox_backend",
+        "Песочница команд: local или docker",
+        "choice",
+        ("local", "docker"),
+        restart=False,
+        help="docker — изолированный контейнер",
+    ),
+    "sandbox_image": ConfigSetting(
+        "sandbox_image",
+        "Образ Docker-песочницы",
+        "str",
+        restart=False,
+        help="например python:3.12-slim",
+    ),
+    "sandbox_network": ConfigSetting(
+        "sandbox_network",
+        "Сеть Docker-песочницы",
+        "choice",
+        ("none", "bridge"),
+        restart=False,
+        help="none — изоляция, bridge — доступ в сеть",
+    ),
+    "log_level": ConfigSetting(
+        "log_level",
+        "Уровень логирования",
+        "choice",
+        ("debug", "info", "warning", "error", "critical"),
+        restart=False,
+    ),
+    "ui_color": ConfigSetting(
+        "ui_color",
+        "Акцентный цвет интерфейса",
+        "str",
+        restart=False,
+        help="orange/blue/green/cyan/purple/pink/red/yellow/gray, #RRGGBB или 0–255",
+    ),
+    "web_profile": ConfigSetting(
+        "web_profile",
+        "Профиль веб-поиска",
+        "choice",
+        ("protected", "adult"),
+        help="protected — фильтр нежелательного контента",
+    ),
+    "memory_enabled": ConfigSetting(
+        "memory_enabled",
+        "Долговременная память",
+        "bool",
+    ),
+    "memory_recall_limit": ConfigSetting(
+        "memory_recall_limit",
+        "Сколько воспоминаний попадает в контекст",
+        "int",
+    ),
+    "memory_recall_threshold": ConfigSetting(
+        "memory_recall_threshold",
+        "Порог релевантности памяти (0–1)",
+        "float",
+    ),
+    "reminder_timezone": ConfigSetting(
+        "reminder_timezone",
+        "Часовой пояс напоминаний и календаря",
+        "str",
+        help="например Asia/Tomsk",
+    ),
+    "dota2_user_agent": ConfigSetting(
+        "dota2_user_agent",
+        "Контактный User-Agent для Liquipedia",
+        "str",
+    ),
+}
+
 
 class Prompter(Protocol):
     async def say(self, text: str) -> None: ...
@@ -70,9 +169,16 @@ Handler = Callable[[str, ChatState, Prompter], Awaitable[None]]
 
 
 class CommandHandler:
-    def __init__(self, runtime: AgentRuntime, *, local_calendar: bool = True) -> None:
+    def __init__(
+        self,
+        runtime: AgentRuntime,
+        *,
+        local_calendar: bool = True,
+        settings: Settings | None = None,
+    ) -> None:
         self._runtime = runtime
         self._local_calendar = local_calendar
+        self._settings = settings
         self._commands: dict[str, tuple[Handler, str]] = {
             "/help": (self._help, "список команд"),
             "/models": (self._models, "доступные модели"),
@@ -84,9 +190,13 @@ class CommandHandler:
             "/new": (self._new, "очистить историю этого чата"),
             "/skill": (self._skill_help, "вызвать скилл: /skill <имя> [задача]"),
             "/logs": (self._logs, "уровень видимости логов: /logs [debug/info/warning/error]"),
+            "/config": (
+                self._config,
+                "настройки: /config [list|get <имя>|set <имя> <значение>]",
+            ),
             "/usage": (self._usage, "учёт токенов за today/7d: /usage [today|7d]"),
             "/show": (self._show, "видимость системных выводов: /show [категория] [on|off]"),
-            "/sandbox": (self._sandbox, "песочница: образ Docker: /sandbox [образ|check|suggest]"),
+            "/sandbox": (self._sandbox, "песочница: /sandbox [local|docker|образ|check|suggest]"),
             "/calendar": (
                 self._calendar,
                 "подключение Google Calendar: /calendar [status|connect|disconnect]",
@@ -128,6 +238,97 @@ class CommandHandler:
         lines = ["Команды:"]
         lines += [f"  {name} — {description}" for name, (_, description) in self._commands.items()]
         await io.say("\n".join(lines))
+
+    async def _config(self, argument: str, state: ChatState, io: Prompter) -> None:
+        del state
+        parts = argument.split()
+        if not parts or parts[0].lower() in {"list", "ls"}:
+            await self._config_list(io)
+            return
+        action = parts[0].lower()
+        if action == "get":
+            if len(parts) < 2:
+                await io.say("Использование: /config get <параметр>")
+                return
+            await self._config_get(parts[1], io)
+            return
+        if action == "set":
+            if len(parts) < 3:
+                await io.say("Использование: /config set <параметр> <значение>")
+                return
+            await self._config_set(parts[1], " ".join(parts[2:]), io)
+            return
+        await io.say(
+            "Использование: /config [list], /config get <параметр>, "
+            "/config set <параметр> <значение>"
+        )
+
+    async def _config_list(self, io: Prompter) -> None:
+        if self._settings is None:
+            await io.say("Настройки недоступны в этом канале.")
+            return
+        lines = ["Настройки (сохраняются в .env):"]
+        for setting in CONFIG_SETTINGS.values():
+            value = getattr(self._settings, setting.name, "?")
+            suffix = "  (после перезапуска)" if setting.restart else ""
+            note = f" — {setting.help}" if setting.help else ""
+            lines.append(f"  {setting.name} = {_display(value)}{suffix}{note}")
+        lines.append("Изменить: /config set <параметр> <значение>")
+        await io.say("\n".join(lines))
+
+    async def _config_get(self, name: str, io: Prompter) -> None:
+        setting = CONFIG_SETTINGS.get(name)
+        if setting is None or self._settings is None:
+            await io.say(_unknown_setting(name))
+            return
+        value = getattr(self._settings, setting.name)
+        suffix = " (после перезапуска)" if setting.restart else ""
+        choices = f" Допустимо: {', '.join(setting.choices)}." if setting.choices else ""
+        await io.say(f"{setting.name} = {_display(value)}{suffix}.{choices}")
+
+    async def _config_set(self, name: str, value: str, io: Prompter) -> None:
+        setting = CONFIG_SETTINGS.get(name)
+        if setting is None:
+            await io.say(_unknown_setting(name))
+            return
+        if self._settings is None:
+            await io.say("Настройки недоступны в этом канале.")
+            return
+        parsed, error = _parse_config_value(setting, value)
+        if error is not None:
+            await io.say(error)
+            return
+        try:
+            write_env_values(self._settings.resolved_env_file(), {setting.name: _env_text(parsed)})
+        except ConfigWriteError as exc:
+            await io.say(f"Не сохранено: {exc}")
+            return
+        except OSError:
+            await io.say("Не удалось записать .env.")
+            return
+        setattr(self._settings, setting.name, parsed)
+        self._apply_config(setting.name)
+        tail = "Применится после перезапуска." if setting.restart else "Применено."
+        await io.say(f"{setting.name} = {_display(parsed)}. {tail}")
+
+    def _apply_config(self, name: str) -> None:
+        if self._settings is None:
+            return
+        if name == "log_level":
+            logging.root.setLevel(_LEVELS[self._settings.log_level])
+            return
+        if name == "sandbox_image":
+            sandbox = self._runtime.agent.sandbox
+            if isinstance(sandbox, DockerSandbox):
+                sandbox.image = self._settings.sandbox_image
+            return
+        if name in {"sandbox_backend", "sandbox_network"}:
+            sandbox = build_sandbox(
+                self._settings,
+                self._settings.resolved_workdir(),
+                self._settings.resolved_data_dir(),
+            )
+            self._runtime.agent.set_sandbox(sandbox)
 
     async def _skill_help(self, argument: str, state: ChatState, io: Prompter) -> None:
         await io.say(
@@ -361,6 +562,15 @@ class CommandHandler:
         if argument == "suggest":
             await self._sandbox_suggest(io)
             return
+        keyword = argument.strip().lower()
+        if keyword in {"docker", "local"} and self._settings is not None:
+            await self._config_set("sandbox_backend", keyword, io)
+            if keyword == "docker":
+                await io.say(
+                    "Проверьте, что Docker установлен, а в образе есть нужные инструменты: "
+                    "/sandbox check."
+                )
+            return
         sandbox = self._runtime.agent.sandbox
         if isinstance(sandbox, DockerSandbox):
             if not argument:
@@ -376,10 +586,7 @@ class CommandHandler:
                 "для постоянного значения задайте ASSISTANT_SANDBOX_IMAGE в .env."
             )
             return
-        await io.say(
-            "Песочница: local (команды на хосте). Для Docker задайте "
-            "ASSISTANT_SANDBOX_BACKEND=docker в .env и перезапустите ассистента."
-        )
+        await io.say("Песочница: local (команды на хосте). Изолировать в Docker: /sandbox docker.")
 
     async def _sandbox_suggest(self, io: Prompter) -> None:
         sandbox = self._runtime.agent.sandbox
@@ -564,6 +771,53 @@ def _check_window(value: str) -> str | None:
 
 def _valid_image(image: str) -> bool:
     return bool(image) and not any(char.isspace() for char in image)
+
+
+def _parse_config_value(setting: ConfigSetting, value: str) -> tuple[object, str | None]:
+    text = value.strip()
+    if setting.kind == "choice":
+        choice = text.lower()
+        if choice not in setting.choices:
+            options = ", ".join(setting.choices)
+            return None, f"Недопустимое значение '{value}'. Варианты: {options}."
+        return choice, None
+    if setting.kind == "bool":
+        lowered = text.lower()
+        if lowered in _TRUE:
+            return True, None
+        if lowered in _FALSE:
+            return False, None
+        return None, "Ожидается true/false (или on/off)."
+    if setting.kind == "int":
+        try:
+            return int(text), None
+        except ValueError:
+            return None, "Ожидается целое число."
+    if setting.kind == "float":
+        try:
+            return float(text), None
+        except ValueError:
+            return None, "Ожидается число."
+    if not text:
+        return None, "Значение не может быть пустым."
+    return text, None
+
+
+def _env_text(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def _display(value: object) -> str:
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    return str(value)
+
+
+def _unknown_setting(name: str) -> str:
+    names = ", ".join(CONFIG_SETTINGS)
+    return f"Неизвестный параметр '{name}'. Доступные: {names}."
 
 
 def _project_fingerprint(workdir: Path) -> str:

@@ -76,6 +76,7 @@
 | `docker_sandbox.py` | `DockerSandbox` | `run()` через `docker run` в изолированном контейнере (`--network none`, не-root, read-only, лимиты), таймаут, kill, обрезка |
 | `sandbox_settings.py` | `load_image`, `save_image` | персистентность выбранного образа песочницы в `.assistant/sandbox.json` |
 | `sessions.py` | `SqliteSessionStore`, `InMemorySessionStore` | история сообщений |
+| `session_index.py` | `SessionIndex`, `SessionEntry` | индекс сессий по проектам в `sessions_index.json`: рабочий каталог, заголовок, выбранная модель, время |
 | `tracing.py` | `JsonlTracer`, `read_trace`, `EventBroadcaster` | JSONL-трейсы, чтение трейсов, рассылка событий |
 
 ## app — композиция
@@ -97,9 +98,10 @@
 
 | Файл | Сущность | Ответственность |
 |---|---|---|
-| `cli.py` | `run_cli`, `console_loop`, `ConsoleRenderer`, `ConsolePrompter`, `ConsoleApprovalHandler`, `main` | консоль; единый стиль служебных выводов `[имя] … [/имя]`; при наличии Telegram-токена запускает и бота |
-| `commands.py` | `CommandHandler`, `ChatState`, `Prompter` | команды `/help /models /model /default /add_provider /remove_provider /check /new /skill /logs /usage /show /sandbox` |
-| `display.py` | `OutputCategory`, `OutputFilter`, `parse_switch` | категории системных выводов и их видимость (команда `/show`) |
+| `cli.py` | `run_cli`, `console_loop`, `ConsoleRenderer`, `ConsolePrompter`, `ConsoleApprovalHandler`, `main`, `CliOptions`, `parse_cli_args`, `resolve_session` | консоль; флаги `-c/--continue -n/--new -r/--resume -l/--list`; сессии по проекту; при наличии Telegram-токена запускает и бота |
+| `commands.py` | `CommandHandler`, `ChatState`, `Prompter`, `ConfigSetting`, `CONFIG_SETTINGS` | команды `/help /models /model /default /add_provider /remove_provider /check /new /skill /logs /config /usage /show /sandbox /calendar`; `/config` пишет настройки в `.env` (через `env_file.write_env_values`) и применяет на лету (`sandbox_backend`, `sandbox_image`, `sandbox_network`, `log_level`) |
+| `display.py` | `OutputCategory`, `OutputFilter`, `parse_switch`, `DEFAULT_HIDDEN` | категории системных выводов; `prompt`/`memory`/`history`/`steps` скрыты по умолчанию (команда `/show`) |
+| `welcome.py` | `render_welcome`, `prompt_text`, `resolve_accent`, `paint`, `supports_color` | приветственный экран: ASCII-баннер, рамка с проектом/моделью/сессией; акцент из `ASSISTANT_UI_COLOR` (имя/HEX/0–255), ASCII-фолбэк |
 | `telegram.py` | `TelegramInterface`, `TelegramPrompter`, `send_text` | бот: обработка сообщений, inline-подтверждения (`approval:` callbacks) |
 | `approval_prompt.py` | `format_approval` | общий текст запроса разрешения для консоли и Telegram |
 | `google_calendar_auth.py` | `authorize_calendar`, `prepare_calendar_settings`, `revoke_calendar` | мастер `/calendar`, импорт Desktop JSON и локальный OAuth |
@@ -153,7 +155,7 @@
 
 | Файл | Сущность | Ответственность |
 |---|---|---|
-| `store.py` | `ChromaMemoryStore`, `select_recall_items` | `recall` (embedding + cosine score), `remember`, `forget`, `forget_by_query`, `clear_all`, реиндексация при смене модели, word-recall fallback, лимит записей |
+| `store.py` | `ChromaMemoryStore`, `select_recall_items` | `recall` (embedding + cosine score), `remember`, `forget`, `forget_by_query`, `clear_all`, реиндексация при смене модели, word-recall fallback (при недоступных embeddings — короткое предупреждение один раз и кулдаун), лимит записей |
 | `embedder.py` | `Embedder`, `OpenAICompatibleEmbedder` | эмбеддинги через `/v1/embeddings`, префиксы query/document |
 
 ## observability — телеметрия

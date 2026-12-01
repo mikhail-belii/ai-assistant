@@ -14,7 +14,7 @@ from assistant.core.contracts import (
     ToolResult,
     Usage,
 )
-from assistant.interfaces.cli import ConsoleApprovalHandler, ConsoleRenderer, show, show_history
+from assistant.interfaces.cli import ConsoleApprovalHandler, ConsoleRenderer, show
 from assistant.interfaces.display import OutputCategory, OutputFilter
 from assistant.testing import InMemoryMemoryStore
 
@@ -23,10 +23,18 @@ def _call() -> ToolCall:
     return ToolCall(id="c1", name="run_command", arguments={"command": "echo test"})
 
 
+def _all_visible() -> OutputFilter:
+    outputs = OutputFilter()
+    outputs.set_all(True)
+    return outputs
+
+
 def test_run_started_prints_full_system_prompt_framed(capsys: CaptureFixture[str]) -> None:
     prompt = "Ты ассистент.\n\n## Долговременная память\n- Владелец: Кирилл"
 
-    show(RunStarted(task_id="t1", text="привет", system_prompt=prompt, model="deepseek"))
+    ConsoleRenderer(_all_visible()).show(
+        RunStarted(task_id="t1", text="привет", system_prompt=prompt, model="deepseek")
+    )
 
     out = capsys.readouterr().out
     assert "[модель] deepseek" in out
@@ -37,7 +45,7 @@ def test_run_started_prints_full_system_prompt_framed(capsys: CaptureFixture[str
 
 
 def test_memory_context_prints_separate_block(capsys: CaptureFixture[str]) -> None:
-    show(
+    ConsoleRenderer(_all_visible()).show(
         RunStarted(
             task_id="t1",
             text="привет",
@@ -56,8 +64,36 @@ def test_memory_context_prints_separate_block(capsys: CaptureFixture[str]) -> No
     )
 
 
+def test_default_output_hides_diagnostic_blocks(capsys: CaptureFixture[str]) -> None:
+    renderer = ConsoleRenderer()
+    renderer.show(
+        RunStarted(
+            task_id="t1",
+            text="тест",
+            system_prompt="секретный промпт",
+            memory_context="воспоминание",
+            model="deepseek",
+        )
+    )
+    renderer.show(
+        LLMResponded(
+            task_id="t1",
+            step=1,
+            model="deepseek",
+            usage=Usage(input_tokens=1, output_tokens=1),
+            content="",
+            tool_calls=[],
+        )
+    )
+    out = capsys.readouterr().out
+    assert "[системный промпт]" not in out
+    assert "[память]" not in out
+    assert "[шаг" not in out
+    assert "[модель] deepseek" in out
+
+
 def test_disabled_memory_category_hides_only_memory(capsys: CaptureFixture[str]) -> None:
-    outputs = OutputFilter()
+    outputs = _all_visible()
     outputs.set(OutputCategory.MEMORY, False)
 
     ConsoleRenderer(outputs).show(
@@ -97,7 +133,7 @@ def test_tool_result_is_not_truncated(capsys: CaptureFixture[str]) -> None:
 
 
 def test_llm_step_uses_unified_tag_style(capsys: CaptureFixture[str]) -> None:
-    show(
+    ConsoleRenderer(_all_visible()).show(
         LLMResponded(
             task_id="t1",
             step=2,
@@ -154,7 +190,7 @@ def test_agent_answer_is_not_framed(capsys: CaptureFixture[str]) -> None:
 
 
 def test_history_shows_tool_results_in_frames(capsys: CaptureFixture[str]) -> None:
-    show_history(
+    ConsoleRenderer(_all_visible()).show_history(
         [
             Message.user("проверь файл"),
             Message.assistant("", [_call()]),
@@ -172,7 +208,7 @@ def test_history_shows_tool_results_in_frames(capsys: CaptureFixture[str]) -> No
 
 
 def test_prompt_is_printed_only_once_per_session(capsys: CaptureFixture[str]) -> None:
-    renderer = ConsoleRenderer()
+    renderer = ConsoleRenderer(_all_visible())
     prompt = "Ты ассистент."
     started = RunStarted(task_id="t1", text="тест", system_prompt=prompt)
 
@@ -187,7 +223,7 @@ def test_prompt_is_printed_only_once_per_session(capsys: CaptureFixture[str]) ->
 
 
 def test_changed_prompt_prints_short_marker(capsys: CaptureFixture[str]) -> None:
-    renderer = ConsoleRenderer()
+    renderer = ConsoleRenderer(_all_visible())
     renderer.show(RunStarted(task_id="t1", text="тест", system_prompt="короткий промпт"))
     capsys.readouterr()
 
@@ -202,7 +238,7 @@ def test_changed_prompt_prints_short_marker(capsys: CaptureFixture[str]) -> None
 
 
 def test_prompt_is_shown_again_after_re_enabling(capsys: CaptureFixture[str]) -> None:
-    outputs = OutputFilter()
+    outputs = _all_visible()
     renderer = ConsoleRenderer(outputs)
     started = RunStarted(task_id="t1", text="тест", system_prompt="промпт")
     outputs.set(OutputCategory.PROMPT, False)
@@ -217,7 +253,7 @@ def test_prompt_is_shown_again_after_re_enabling(capsys: CaptureFixture[str]) ->
 
 
 def test_disabled_tool_category_hides_tool_blocks(capsys: CaptureFixture[str]) -> None:
-    outputs = OutputFilter()
+    outputs = _all_visible()
     outputs.set(OutputCategory.TOOLS, False)
     renderer = ConsoleRenderer(outputs)
 
@@ -239,7 +275,7 @@ def test_disabled_tool_category_hides_tool_blocks(capsys: CaptureFixture[str]) -
 
 
 def test_disabled_prompt_category_hides_only_prompt(capsys: CaptureFixture[str]) -> None:
-    outputs = OutputFilter()
+    outputs = _all_visible()
     outputs.set(OutputCategory.PROMPT, False)
 
     ConsoleRenderer(outputs).show(
@@ -255,7 +291,7 @@ def test_disabled_prompt_category_hides_only_prompt(capsys: CaptureFixture[str])
 def test_agent_answer_is_visible_when_all_system_outputs_are_off(
     capsys: CaptureFixture[str],
 ) -> None:
-    outputs = OutputFilter()
+    outputs = _all_visible()
     outputs.set_all(False)
 
     ConsoleRenderer(outputs).show(

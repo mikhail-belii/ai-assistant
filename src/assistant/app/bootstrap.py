@@ -468,8 +468,8 @@ def _calendar_prompt(zone: ZoneInfo) -> str:
 
 def _environment(settings: Settings) -> dict[str, str]:
     values: dict[str, str] = {}
-    env_file = settings.env_file_path
-    if env_file is not None and env_file.is_file():
+    env_file = settings.resolved_env_file()
+    if env_file.is_file():
         values.update({k: v for k, v in dotenv_values(env_file).items() if v is not None})
     values.update(os.environ)
     return values

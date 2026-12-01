@@ -16,8 +16,10 @@ from aiogram.types import (
     Message,
 )
 
+from assistant.config import Settings
 from assistant.core.contracts import ApprovalHandler, Decision, RiskLevel, RunFailed, Task, ToolCall
 from assistant.core.runtime import AgentRuntime
+from assistant.harness.session_index import SessionIndex
 from assistant.interfaces.approval_prompt import format_approval
 from assistant.interfaces.commands import ChatState, CommandHandler
 from assistant.observability import set_interface
@@ -50,10 +52,18 @@ class TelegramPrompter:
 
 
 class TelegramInterface:
-    def __init__(self, bot: Bot, owner_id: int, console_approval: ApprovalHandler) -> None:
+    def __init__(
+        self,
+        bot: Bot,
+        owner_id: int,
+        console_approval: ApprovalHandler,
+        *,
+        settings: Settings | None = None,
+    ) -> None:
         self.bot = bot
         self.owner_id = owner_id
         self.console_approval = console_approval
+        self.settings = settings
         self.dispatcher = Dispatcher()
         self._chats: dict[str, int] = {}
         self._pending: dict[str, tuple[int, asyncio.Future[Decision]]] = {}
@@ -97,7 +107,16 @@ class TelegramInterface:
     def _message_handler(
         self, runtime: AgentRuntime, state: ChatState
     ) -> Callable[[Message], Coroutine[None, None, None]]:
-        commands = CommandHandler(runtime, local_calendar=False)
+        commands = CommandHandler(runtime, local_calendar=False, settings=self.settings)
+        index = (
+            SessionIndex(self.settings.resolved_data_dir() / "sessions_index.json")
+            if self.settings is not None
+            else None
+        )
+        if index is not None:
+            entry = index.get(state.session_id)
+            if entry is not None and entry.model and entry.model in commands.registry.names():
+                state.model = entry.model
 
         async def handle(message: Message) -> None:
             set_interface("telegram")
@@ -113,7 +132,7 @@ class TelegramInterface:
                 elif name == "/help":
                     await message.answer(
                         "Команды Telegram: /start, /help, /models, /model, /check, /new, "
-                        "/usage, /show, /calendar.\n"
+                        "/usage, /show, /config, /sandbox, /calendar.\n"
                         "Скиллы: /skill <имя> [задача], "
                         "например /skill web-research <запрос>."
                     )
@@ -125,6 +144,8 @@ class TelegramInterface:
                     "/usage",
                     "/skill",
                     "/show",
+                    "/config",
+                    "/sandbox",
                     "/calendar",
                 }:
                     if name == "/new" and not runtime.is_idle():
@@ -133,6 +154,15 @@ class TelegramInterface:
                     await commands.handle(
                         f"{name} {argument}", state, TelegramPrompter(self.bot, chat_id)
                     )
+                    if index is not None and self.settings is not None:
+                        entry = index.get(state.session_id)
+                        current = entry.model if entry is not None else None
+                        if state.model != current:
+                            index.set_model(
+                                state.session_id,
+                                str(self.settings.resolved_workdir()),
+                                state.model,
+                            )
                 else:
                     await message.answer("Команда недоступна в Telegram. Список команд: /help.")
                 return

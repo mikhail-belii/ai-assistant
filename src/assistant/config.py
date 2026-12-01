@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -8,6 +10,18 @@ from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from assistant.core.tools.mcp_stdio import StdioMcpServer
+
+
+def _default_config_dir() -> Path:
+    """Каталог пользователя для конфигурации и данных ассистента.
+
+    Windows — ``%APPDATA%\\assistant``, прочие ОС — ``~/.assistant``.
+    """
+    if sys.platform == "win32":
+        appdata = os.environ.get("APPDATA")
+        base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
+        return base / "assistant"
+    return Path.home() / ".assistant"
 
 
 class Settings(BaseSettings):
@@ -45,11 +59,13 @@ class Settings(BaseSettings):
     google_calendar_client_id: str | None = None
     google_calendar_client_secret: SecretStr | None = None
     dota2_user_agent: str = ""
-    env_file_path: Path | None = Path(".env")
+    env_file_path: Path | None = None
 
     workdir: Path = Path(".")
-    data_dir: Path = Path(".assistant")
+    config_dir: Path = Field(default_factory=_default_config_dir)
+    data_dir: Path | None = None
     system_prompt: str | None = None
+    ui_color: str | None = None
 
     skills_dir: Path = Path("skills")
     memory_enabled: bool = True
@@ -114,17 +130,47 @@ class Settings(BaseSettings):
         settings.env_file_path = env_file
         return settings
 
+    @classmethod
+    def config_dir_path(cls) -> Path:
+        """Каталог пользователя для конфигурации/данных (env или платформенный по умолчанию)."""
+        return Path(os.environ.get("ASSISTANT_CONFIG_DIR") or _default_config_dir())
+
+    @classmethod
+    def discover_env_file(cls) -> Path | None:
+        """Найти ``.env``: сначала рядом с workdir (CWD), затем в каталоге пользователя."""
+        for candidate in (Path(".env").resolve(), (cls.config_dir_path() / ".env").resolve()):
+            if candidate.is_file():
+                return candidate
+        return None
+
     def resolved_workdir(self) -> Path:
         return self.workdir.resolve()
 
     def resolved_data_dir(self) -> Path:
-        return self._inside_workdir(self.data_dir)
+        if self.data_dir is not None:
+            return self._inside_workdir(self.data_dir)
+        legacy = self.resolved_workdir() / ".assistant"
+        return legacy if legacy.is_dir() else self.config_dir
 
     def resolved_skills_dir(self) -> Path:
-        return self._inside_workdir(self.skills_dir)
+        return self._resolve_config_file(self.skills_dir)
 
     def resolved_models_file(self) -> Path:
-        return self._inside_workdir(self.models_file)
+        return self._resolve_config_file(self.models_file)
+
+    def resolved_env_file(self) -> Path:
+        """Эффективный путь ``.env``: явный → рядом с workdir → каталог пользователя."""
+        if self.env_file_path is not None:
+            path = self.env_file_path
+            return path if path.is_absolute() else self.resolved_workdir() / path
+        local = self.resolved_workdir() / ".env"
+        return local if local.is_file() else self.config_dir / ".env"
+
+    def _resolve_config_file(self, path: Path) -> Path:
+        if path.is_absolute():
+            return path
+        local = self.resolved_workdir() / path
+        return local if local.exists() else self.config_dir / path
 
     def _inside_workdir(self, path: Path) -> Path:
         return path if path.is_absolute() else self.resolved_workdir() / path

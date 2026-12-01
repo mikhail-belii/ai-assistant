@@ -22,6 +22,18 @@ class OutputCategory(StrEnum):
     SUMMARY = "summary"
 
 
+# Категории, скрытые по умолчанию: диагностические и слишком шумные для обычного чата.
+# Включаются командой /show <категория> on.
+DEFAULT_HIDDEN: frozenset[OutputCategory] = frozenset(
+    {
+        OutputCategory.PROMPT,
+        OutputCategory.MEMORY,
+        OutputCategory.HISTORY,
+        OutputCategory.STEPS,
+    }
+)
+
+
 CATEGORY_DESCRIPTIONS: dict[OutputCategory, str] = {
     OutputCategory.RUNTIME: "очередь, паузы, подсказка команд",
     OutputCategory.MODEL: "выбранная модель",
@@ -50,7 +62,7 @@ class OutputFilter:
     """Категории системных выводов, которые видит пользователь."""
 
     def __init__(self) -> None:
-        self._visible: set[OutputCategory] = set(OutputCategory)
+        self._visible: set[OutputCategory] = set(OutputCategory) - DEFAULT_HIDDEN
 
     def enabled(self, category: OutputCategory) -> bool:
         return category in self._visible
@@ -78,4 +90,10 @@ class OutputFilter:
         return "\n".join(lines)
 
 
-__all__ = ["CATEGORY_DESCRIPTIONS", "OutputCategory", "OutputFilter", "parse_switch"]
+__all__ = [
+    "CATEGORY_DESCRIPTIONS",
+    "DEFAULT_HIDDEN",
+    "OutputCategory",
+    "OutputFilter",
+    "parse_switch",
+]

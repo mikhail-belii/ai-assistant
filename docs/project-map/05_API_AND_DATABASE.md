@@ -71,7 +71,8 @@
 
 ## Базы данных / хранилища (локальные)
 
-Все пути — внутри `ASSISTANT_DATA_DIR` (по умолчанию `.assistant/`).
+Все пути — внутри `ASSISTANT_DATA_DIR` (по умолчанию — каталог пользователя
+`ASSISTANT_CONFIG_DIR`; в исторической раскладке — `.assistant/` рядом с workdir).
 
 ### 1. `sessions.db` — история диалогов (SQLite)
 
@@ -88,6 +89,12 @@ CREATE INDEX idx_messages_session ON messages(session_id, id);
 
 Операции: `load(session_id)` (по `ORDER BY id`), `append`, `clear`.
 Также есть `InMemorySessionStore` для тестов.
+
+Рядом лежит `sessions_index.json` (`harness/session_index.py::SessionIndex`) —
+лёгкий индекс сессий по проектам: `id`, `workdir`, `title` (первое сообщение),
+`model` (выбранная модель), `created`, `updated`. Он не дублирует историю, а
+позволяет `--list`/`--resume`, продолжение последней сессии каталога и возврат к
+выбранной модели.
 
 ### 2. `models.db` — пользовательские профили моделей (SQLite)
 

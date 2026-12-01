@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field, SecretStr, ValidationError
 
 from assistant.config import Settings
 from assistant.core.models import generate_secret_key
+from assistant.first_run import ensure_user_config
 from assistant.google_calendar import (
     AUTH_URL,
     REVOKE_URL,
@@ -79,7 +80,7 @@ def prepare_calendar_settings(settings: Settings, client_file: Path | None = Non
     )
     CalendarCredentials.from_settings(prepared)
     if updates:
-        env_path = settings.env_file_path or settings.resolved_workdir() / ".env"
+        env_path = settings.resolved_env_file()
         _save_settings(env_path, updates)
         prepared.env_file_path = env_path
     return prepared
@@ -231,7 +232,8 @@ def main() -> None:
     parser.add_argument("action", choices=("connect", "disconnect"))
     args = parser.parse_args()
     try:
-        credentials = CalendarCredentials.from_settings(Settings.load())
+        ensure_user_config(Settings.config_dir_path())
+        credentials = CalendarCredentials.from_settings(Settings.load(Settings.discover_env_file()))
         asyncio.run(_connect(credentials) if args.action == "connect" else _disconnect(credentials))
     except (CalendarError, ValueError) as exc:
         sys.exit(str(exc))
