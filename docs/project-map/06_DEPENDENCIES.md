@@ -71,3 +71,7 @@
 
 Инструкции для команды упоминаются в `README.md` как `docs/TEAM_GUIDE.md`, однако
 **этот файл в репозитории отсутствует** (см. `08_KNOWN_ISSUES_AND_TECH_DEBT.md`).
+
+## MCP stdio dependency
+
+`jsonschema` is a direct runtime dependency used by `core/tools/mcp_stdio.py` to validate MCP input schemas and arguments locally. External `$ref` values are rejected.

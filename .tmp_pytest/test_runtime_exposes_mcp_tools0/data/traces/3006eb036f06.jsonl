@@ -1,0 +1,9 @@
+{"task_id":"3006eb036f06","at":"2026-12-01T13:59:10.638341Z","type":"task_queued","source":"owner","position":1}
+{"task_id":"3006eb036f06","at":"2026-12-01T13:59:10.643504Z","type":"run_started","text":"","system_prompt":"","memory_context":"","model":"default"}
+{"task_id":"3006eb036f06","at":"2026-12-01T13:59:10.644501Z","type":"llm_responded","step":1,"model":"fake","usage":{"input_tokens":0,"output_tokens":0,"cached_tokens":0},"content":"","tool_calls":[{"id":"call_1","name":"mcp_echo_echo","arguments":{},"invalid_arguments":null}],"reasoning":null,"duration_ms":0}
+{"task_id":"3006eb036f06","at":"2026-12-01T13:59:10.645599Z","type":"tool_call_started","step":1,"call":{"id":"call_1","name":"mcp_echo_echo","arguments":{},"invalid_arguments":null}}
+{"task_id":"3006eb036f06","at":"2026-12-01T13:59:10.646606Z","type":"approval_requested","step":1,"call":{"id":"call_1","name":"mcp_echo_echo","arguments":{},"invalid_arguments":null},"risk":"dangerous"}
+{"task_id":"3006eb036f06","at":"2026-12-01T13:59:10.646606Z","type":"approval_resolved","step":1,"call":{"id":"call_1","name":"mcp_echo_echo","arguments":{},"invalid_arguments":null},"approved":false,"reason":"подтвердить действие некому","decided_by":"handler"}
+{"task_id":"3006eb036f06","at":"2026-12-01T13:59:10.647739Z","type":"tool_call_finished","step":1,"call":{"id":"call_1","name":"mcp_echo_echo","arguments":{},"invalid_arguments":null},"result":{"content":"","is_error":true},"duration_ms":0}
+{"task_id":"3006eb036f06","at":"2026-12-01T13:59:10.647739Z","type":"llm_responded","step":2,"model":"fake","usage":{"input_tokens":0,"output_tokens":0,"cached_tokens":0},"content":"","tool_calls":[],"reasoning":null,"duration_ms":0}
+{"task_id":"3006eb036f06","at":"2026-12-01T13:59:10.648751Z","type":"run_finished","answer":"","stop_reason":"completed","steps":2,"usage":{"input_tokens":0,"output_tokens":0,"cached_tokens":0},"new_messages":[]}

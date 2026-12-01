@@ -48,7 +48,7 @@ from assistant.core.models import (
     openai_client_factory,
 )
 from assistant.core.runtime import AgentRuntime
-from assistant.core.tools import StaticToolProvider, ToolRegistry
+from assistant.core.tools import McpStdioToolProvider, StaticToolProvider, ToolRegistry
 from assistant.google_calendar import (
     CalendarCredentials,
     CalendarError,
@@ -247,6 +247,8 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
     if catalog is not None:
         providers.append(StaticToolProvider([LoadSkillTool(catalog)]))
     providers.extend(plugins.tool_providers)
+    if settings.mcp_servers:
+        providers.append(McpStdioToolProvider(settings.mcp_servers))
     tools = await ToolRegistry.from_providers(
         providers,
         timeout_s=settings.tool_timeout_s,

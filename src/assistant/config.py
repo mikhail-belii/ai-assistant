@@ -7,6 +7,8 @@ from typing import Any, Literal, cast
 from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from assistant.core.tools.mcp_stdio import StdioMcpServer
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -73,6 +75,7 @@ class Settings(BaseSettings):
     sandbox_docker_pids_limit: int = 128
     sandbox_docker_network: str = "none"
     builtin_tools: bool = True
+    mcp_servers: list[StdioMcpServer] = Field(default_factory=lambda: list[StdioMcpServer]())
     web_profile: Literal["protected", "adult"] = "protected"
     web_allowed_domains: tuple[str, ...] = ()
     web_blocked_domains: tuple[str, ...] = ()

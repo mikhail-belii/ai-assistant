@@ -177,3 +177,7 @@ OTel Collector, оттуда — в Prometheus и Grafana; спаны — в Pho
 | Файл | Сущность |
 |---|---|
 | `fakes.py` | `FakeLLMClient`, `ScriptedByTaskLLM`, `EchoTool`, `DangerousEchoTool`, `SleepTool`, `ScriptedApprovalHandler`, `RecordingEventSink`, `InMemoryMemoryStore`, хелперы `reply_text`, `reply_tool_calls`, `call` |
+
+## MCP stdio
+
+`core/tools/mcp_stdio.py` provides opt-in local MCP stdio servers through `ASSISTANT_MCP_SERVERS`. `app/bootstrap.py` validates server configuration and adds the provider to the shared `ToolRegistry`, so CLI and Telegram share the same tools. Each list or call launches a server process, initializes the JSON-RPC session, supports `tools/list` cursors, and terminates the child when complete. Tool schemas are preserved; names are prefixed with the server name; server risk defaults to `dangerous`.
