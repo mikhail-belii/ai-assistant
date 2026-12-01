@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     reminder_timezone: str = "Asia/Tomsk"
     google_calendar_client_id: str | None = None
     google_calendar_client_secret: SecretStr | None = None
+    dota2_user_agent: str = ""
     env_file_path: Path | None = Path(".env")
 
     workdir: Path = Path(".")

@@ -40,6 +40,9 @@ flowchart TB
     tools --> calendar["GoogleCalendar<br/>OAuth-токены и REST-клиент"]
     owner -->|"локальная команда /calendar"| calendar
     calendar --> google["Google Calendar API"]
+    tools --> dota2["Инструменты Dota 2"]
+    dota2 -->|MCP stdio| liquipedia["liquipedia-dota2-mcp"]
+    liquipedia --> wiki["Liquipedia MediaWiki API"]
     skills["Скиллы<br/>skills/*/SKILL.md"] -->|SkillCatalog| context
     memory["Память<br/>ChromaMemoryStore"] -->|MemoryStore| context
 ```

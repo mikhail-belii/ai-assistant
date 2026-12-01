@@ -212,6 +212,37 @@ uv run assistant
 в `.assistant/credentials.google_calendar.key`. Для отзыва доступа
 используйте `/calendar disconnect` в консоли.
 
+## Расписание и турниры Dota 2
+
+Ассистент использует `liquipedia-dota2-mcp` для получения расписания по команде
+или турниру, а также дат, формата, участников, призового фонда и результатов
+турнира. Запросы работают в консоли и Telegram.
+
+1. Установите Node.js 22 или новее. Из корня проекта установите пакет.
+
+   ```powershell
+   npm.cmd install --prefix .assistant/liquipedia-mcp --ignore-scripts --save-exact liquipedia-dota2-mcp@0.1.0
+   ```
+
+   В Linux и macOS используйте `npm` вместо `npm.cmd`. Если изменили
+   `ASSISTANT_DATA_DIR`, используйте этот каталог вместо `.assistant`.
+2. Укажите в `.env` свой контактный URL или адрес электронной почты для Liquipedia
+   и перезапустите `uv run assistant`.
+
+   ```dotenv
+   ASSISTANT_DOTA2_USER_AGENT="Assistant/0.1 (https://example.com/contact)"
+   ```
+
+- «Покажи ближайшие матчи Team Spirit в Dota 2. Время по Томску».
+- «Расскажи о формате и участниках ESL One Bangkok 2024».
+- «Покажи расписание матчей этого турнира».
+
+Сервер запускается при первом запросе и хранит кэш в
+`.assistant/liquipedia-mcp/cache.sqlite`. Для расписания понадобится название
+команды или турнира. Ассистент указывает источник и отмечает устаревшие данные
+или неполное покрытие. Настройки фильтрации веб-источников применяются
+и к Liquipedia. [Документация MCP-сервера](https://github.com/Mooooooon/liquipedia-dota2-mcp).
+
 ## Веб-поиск и проверка источников
 
 В консоли и Telegram можно вызвать скилл напрямую или попросить агента обычным сообщением.
