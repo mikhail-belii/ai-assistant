@@ -26,10 +26,11 @@
 - Реализация: `memory/embedder.py::OpenAICompatibleEmbedder` (httpx, запрос к шлюзу).
 - Метод: `POST {base_url}/v1/embeddings`, заголовок `Authorization: Bearer <key>`,
   тело `{"model", "input": [texts], "metadata": {...}}`.
-- Профили: `embeddings.toml` (`default = "bge_m3"`), `base_url` — корень шлюза
-  `http://localhost:4000`, `model` — алиас из `litellm_config.yaml`. Префиксы
-  query/document для моделей вроде `nomic-embed-text`. При старте адрес проверяется
-  той же `GatewayPolicy`.
+- Профили: `embeddings.toml` (`default = "bge_m3"`), `model` — алиас из
+  `litellm_config.yaml`. Адрес шлюза один для всех профилей
+  (`ASSISTANT_GATEWAY_BASE_URL`, корень `http://localhost:4000` — `/v1` отбрасывается).
+  Префиксы query/document для моделей вроде `nomic-embed-text`. При старте адрес
+  проверяется той же `GatewayPolicy`.
 
 ### Метрики и трассы шлюза
 

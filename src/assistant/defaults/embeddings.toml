@@ -1,17 +1,15 @@
 default = "bge_m3"
 
 # Все embedding-запросы идут через LiteLLM Proxy. Адаптер добавляет
-# "/v1/embeddings" к base_url, поэтому здесь указываем корень шлюза.
-# Поле model — алиас из litellm_config.yaml.
+# "/v1/embeddings" к корню шлюза. Поле model — алиас из litellm_config.yaml.
+# Адрес шлюза один для всех эмбеддингов: ASSISTANT_GATEWAY_BASE_URL в .env.
 [embedders.bge_m3]
 description = "bge-m3 через шлюз (Ollama); рекомендуется для русского"
-base_url = "http://localhost:4000"
 model = "bge-m3"
 api_key_env = "LITELLM_API_KEY"
 
 [embedders.ollama]
 description = "nomic-embed-text через шлюз (Ollama)"
-base_url = "http://localhost:4000"
 model = "nomic-embed-text"
 api_key_env = "LITELLM_API_KEY"
 query_prefix = "search_query: "
@@ -19,6 +17,5 @@ document_prefix = "search_document: "
 
 [embedders.openai]
 description = "text-embedding-3-small через шлюз (OpenAI)"
-base_url = "http://localhost:4000"
 model = "text-embedding-3-small"
 api_key_env = "LITELLM_API_KEY"

@@ -38,7 +38,7 @@ from assistant.core.contracts import (
     ToolCall,
     ToolProvider,
 )
-from assistant.core.gateway import GatewayPolicy, GatewayPolicyError
+from assistant.core.gateway import GatewayPolicy, GatewayPolicyError, gateway_root
 from assistant.core.models import (
     ClientFactory,
     LimitOverrides,
@@ -170,8 +170,9 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
                     break
 
         if profile is not None:
+            base_url = profile.base_url or gateway_root(settings.gateway_base_url)
             try:
-                gateway.check(profile.base_url, kind=f"Embedding-профиль '{profile.name}'")
+                gateway.check(base_url, kind=f"Embedding-профиль '{profile.name}'")
             except GatewayPolicyError as e:
                 raise RuntimeError(str(e)) from e
             api_key = profile.api_key
@@ -184,7 +185,7 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
                 )
             embedder = OpenAICompatibleEmbedder(
                 model=profile.model,
-                base_url=profile.base_url,
+                base_url=base_url,
                 api_key=api_key,
                 query_prefix=profile.query_prefix,
                 document_prefix=profile.document_prefix,
@@ -393,17 +394,17 @@ def build_model_registry(settings: Settings, llm: LLMClient | None = None) -> Mo
         ),
         file_keys=file_keys,
         gateway=GatewayPolicy(settings.gateway_base_url),
+        base_url=settings.gateway_base_url,
     )
 
 
 def legacy_profile(settings: Settings) -> ModelProfile:
     return ModelProfile(
         name=LEGACY_PROFILE_NAME,
-        base_url=settings.llm_base_url,
         model=settings.llm_model,
         context_window=settings.llm_context_window,
         temperature=settings.llm_temperature,
-        description="Модель из переменных OPENAI_BASE_URL / MODEL в .env",
+        description="Модель из переменных MODEL и ключа шлюза в .env",
     )
 
 

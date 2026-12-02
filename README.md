@@ -429,7 +429,6 @@ default = "local"
 
 [models.local]
 description = "Локальная Qwen3 14B через шлюз (Ollama)"
-base_url = "http://localhost:4000/v1"
 model = "qwen3:14b"
 api_key_env = "LITELLM_API_KEY"
 context_window = 16384
@@ -437,7 +436,6 @@ max_output_tokens = 4096
 
 [models.deepseek]
 description = "DeepSeek Flash через шлюз"
-base_url = "http://localhost:4000/v1"
 model = "deepseek-flash"
 api_key_env = "LITELLM_API_KEY"
 context_window = 131072
@@ -446,7 +444,6 @@ max_output_tokens = 8192
 
 | Поле | Обязательное | Описание |
 | --- | --- | --- |
-| `base_url` | да | адрес OpenAI-совместимого API шлюза (`http://localhost:4000/v1`) |
 | `model` | да | имя алиаса из `litellm_config.yaml`; шлюз сам решает, к какому провайдеру его направить |
 | `context_window` | нет (8192) | окно контекста в токенах — то, с которым модель реально работает; для Ollama это значение `OLLAMA_CONTEXT_LENGTH` |
 | `max_output_tokens` | нет | лимит длины ответа |
@@ -454,15 +451,39 @@ max_output_tokens = 8192
 | `api_key_env` | нет | имя переменной окружения с ключом |
 | `description` | нет | описание для `/models` |
 
+Адрес шлюза в профилях не указывается: он один для всех моделей и задаётся
+переменной `ASSISTANT_GATEWAY_BASE_URL` (по умолчанию `http://localhost:4000/v1`).
+Поле `base_url` в старых профилях ещё принимается, но должно совпадать со шлюзом.
+
 Окно контекста задаёт лимиты: пересказ истории начинается с половины окна, жёсткий лимит — окно минус запас на ответ. У `deepseek` окно намеренно указано меньше реального (1 млн токенов), чтобы длинные задачи не становились дорогими.
 
 Команда `/add_provider` добавляет **алиас шлюза**: она спрашивает только имя профиля и имя алиаса из `litellm_config.yaml`, адрес и ключ берёт от шлюза. Профили хранятся в `.assistant/models.db`. Прямой адрес провайдера отклоняется.
 
-Если файла `models.toml` нет, используется одна модель из переменных `OPENAI_BASE_URL`, `LITELLM_API_KEY` (или `OPENAI_API_KEY`), `MODEL`. `OPENAI_BASE_URL` должен указывать на шлюз.
+Если файла `models.toml` нет, используется одна модель из переменных `MODEL`, `LITELLM_API_KEY` (или `OPENAI_API_KEY`); адрес шлюза берётся из `ASSISTANT_GATEWAY_BASE_URL`.
 
 ### LLM-шлюз (LiteLLM Proxy)
 
 `litellm_config.yaml` описывает алиасы чат-моделей (`qwen3:14b`, `deepseek-flash`) и эмбеддингов (`bge-m3`, `nomic-embed-text`, `text-embedding-3-small`) и провайдеров за ними. Сервис поднимается командой `docker compose up -d litellm` и слушает порт `4000`. Ассистент видит только адрес шлюза и свой ключ; ключи Ollama/DeepSeek/OpenAI живут в конфигурации шлюза.
+
+#### Как LiteLLM видит Ollama с хоста
+
+Локальные модели проходят путь:
+
+1. Ассистент отправляет запрос на `ASSISTANT_GATEWAY_BASE_URL` — по умолчанию `http://localhost:4000/v1`.
+2. Порт `4000` опубликован в `docker-compose.yml`, поэтому запрос попадает в контейнер `litellm`.
+3. Для алиасов `qwen3:14b`, `bge-m3` и `nomic-embed-text` в `litellm_config.yaml` задано `model: ollama/...` и `api_base: http://host.docker.internal:11434`.
+4. `host.docker.internal` — имя хоста, которое Docker Desktop делает видимым из контейнера. В compose оно закреплено через `extra_hosts: "host.docker.internal:host-gateway"`, поэтому не зависит от версии Docker.
+5. Дальше запрос идёт на Ollama, слушающий на хосте порт `11434`. На Windows `ollama serve` по умолчанию слушает только `127.0.0.1:11434`; Docker Desktop проксирует к этому loopback-порту подключения из контейнера. Если Ollama не запущена или порт недоступен, LiteLLM вернёт ошибку соединения, а ассистент покажет ошибку провайдера.
+6. Ответ возвращается тем же путём. Ассистент не знает, что модель локальная: для него это обычный OpenAI-совместимый шлюз.
+
+`api_key: ollama` в конфиге — заглушка, Ollama не проверяет ключи. Префикс `ollama/` означает, что LiteLLM использует родной API Ollama, а не OpenAI-совместимый `/v1`; имена моделей должны совпадать с `ollama list`.
+
+Проверить связку изнутри контейнера (в образе LiteLLM нет `curl`, зато есть Python):
+
+```bash
+docker exec assistant-observability-litellm-1 /app/.venv/bin/python3 -c \
+  "import urllib.request; print(urllib.request.urlopen('http://host.docker.internal:11434/api/tags', timeout=8).read(200).decode())"
+```
 
 Проверить шлюз можно через обычный интерфейс: `uv run assistant`, запрос «привет» и `/usage today` — токены должны учитываться как обычно, а в логах контейнера `litellm` появится запись о запросе. Список доступных алиасов:
 
@@ -470,7 +491,7 @@ max_output_tokens = 8192
 curl -H "Authorization: Bearer $LITELLM_API_KEY" http://localhost:4000/v1/models
 ```
 
-Профиль с прямым адресом провайдера отклоняется при `resolve`, `check` и `/add_provider`; эмбеддинги тоже должны указывать на шлюз. Старые профили из `.assistant/models.db` с прямыми адресами нужно удалить через `/remove_provider` и заново добавить как алиасы. Ключ `LITELLM_API_KEY` читается и из окружения, и из `.env`: профили эмбеддингов используют тот же ключ, что и чат, и без него память не создаётся.
+Если в старом профиле указан прямой адрес провайдера, он отклоняется при `resolve`, `check` и `/add_provider`. Такие профили из `.assistant/models.db` нужно удалить через `/remove_provider` и заново добавить как алиасы: адрес шлюза подставится из `ASSISTANT_GATEWAY_BASE_URL`. Ключ `LITELLM_API_KEY` читается и из окружения, и из `.env`: профили эмбеддингов используют тот же ключ, что и чат, и без него память не создаётся.
 
 Каждый запрос к шлюзу несёт метаданные `task_id`, `session_id`, `source`, `interface`, `call_purpose` — по ним вызов в логах LiteLLM связывается с задачей ассистента.
 
@@ -502,8 +523,7 @@ curl -X POST http://localhost:4000/key/generate \
 | `ASSISTANT_SECRET_KEY` | — | мастер-ключ шифрования ключей провайдеров |
 | `LITELLM_MASTER_KEY` | — | административный ключ LiteLLM Proxy, обязателен для `docker compose up` |
 | `LITELLM_API_KEY` | — | клиентский ключ ассистента в шлюзе (читается профилями; синонимы — `ASSISTANT_LLM_API_KEY`/`OPENAI_API_KEY`) |
-| `ASSISTANT_LLM_BASE_URL` | `http://localhost:4000/v1` | адрес шлюза для профиля из `.env`, если нет `models.toml` |
-| `ASSISTANT_GATEWAY_BASE_URL` | `http://localhost:4000/v1` | адрес шлюза, с которым сверяются все профили |
+| `ASSISTANT_GATEWAY_BASE_URL` | `http://localhost:4000/v1` | единственный адрес шлюза для чата и эмбеддингов; профили его не задают |
 | `ASSISTANT_DEFAULT_MODEL` | из `models.toml` | модель по умолчанию |
 | `ASSISTANT_MODELS_FILE` | `models.toml` | файл профилей моделей |
 | `ASSISTANT_WORKDIR` | `.` | папка, с которой работает агент |

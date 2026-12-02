@@ -33,10 +33,7 @@ class Settings(BaseSettings):
         populate_by_name=True,
     )
 
-    llm_base_url: str = Field(
-        default="http://localhost:4000/v1",
-        validation_alias=AliasChoices("ASSISTANT_LLM_BASE_URL", "OPENAI_BASE_URL", "llm_base_url"),
-    )
+    # Единственный адрес LLM-шлюза: профили моделей и эмбеддингов его не задают.
     gateway_base_url: str = Field(
         default="http://localhost:4000/v1",
         validation_alias=AliasChoices("ASSISTANT_GATEWAY_BASE_URL", "gateway_base_url"),

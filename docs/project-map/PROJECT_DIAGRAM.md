@@ -135,7 +135,7 @@ flowchart TB
     end
     MT --> MR["ModelRegistry"]
     DB --> MR
-    GP["GatewayPolicy<br/>всегда проверяет base_url"] -->|проверка base_url| MR
+    GP["GatewayPolicy<br/>единый адрес из env"] -->|проверка и подстановка base_url| MR
     MR -->|resolve| RM["ResolvedModel<br/>client + settings + limits"]
     RM --> CL["OpenAICompatibleClient"]
     CL --> GW["LiteLLM Proxy :4000"]

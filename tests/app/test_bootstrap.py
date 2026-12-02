@@ -87,7 +87,7 @@ async def test_system_prompt_mentions_environment(tmp_path: Path) -> None:
 def test_settings_accept_existing_env_names(tmp_path: Path) -> None:
     env = tmp_path / ".env"
     env.write_text(
-        "OPENAI_BASE_URL=https://api.deepseek.com\n"
+        "ASSISTANT_GATEWAY_BASE_URL=http://localhost:5000/v1\n"
         "OPENAI_API_KEY=sk-secret\n"
         "MODEL=deepseek-flash\n"
         "ASSISTANT_COMMAND_TIMEOUT_S=30\n",
@@ -96,7 +96,7 @@ def test_settings_accept_existing_env_names(tmp_path: Path) -> None:
 
     settings = Settings.load(env)
 
-    assert settings.llm_base_url == "https://api.deepseek.com"
+    assert settings.gateway_base_url == "http://localhost:5000/v1"
     assert settings.llm_model == "deepseek-flash"
     assert settings.llm_api_key.get_secret_value() == "sk-secret"
     assert "sk-secret" not in repr(settings)
@@ -106,7 +106,7 @@ def test_settings_accept_existing_env_names(tmp_path: Path) -> None:
 def test_default_settings_point_to_llm_gateway(tmp_path: Path) -> None:
     settings = Settings.load(None, workdir=tmp_path)
 
-    assert settings.llm_base_url == "http://localhost:4000/v1"
+    assert settings.gateway_base_url == "http://localhost:4000/v1"
 
 
 def test_gateway_api_key_env_is_accepted(tmp_path: Path) -> None:
@@ -128,7 +128,6 @@ async def test_embedding_api_key_is_read_from_env_file(
     (tmp_path / "models.toml").write_text(
         'default = "local"\n\n'
         "[models.local]\n"
-        'base_url = "http://localhost:4000/v1"\n'
         'model = "qwen3:14b"\n'
         'api_key_env = "LITELLM_API_KEY"\n',
         encoding="utf-8",
@@ -136,7 +135,6 @@ async def test_embedding_api_key_is_read_from_env_file(
     (tmp_path / "embeddings.toml").write_text(
         'default = "gateway"\n\n'
         "[embedders.gateway]\n"
-        'base_url = "http://localhost:4000"\n'
         'model = "bge-m3"\n'
         'api_key_env = "LITELLM_API_KEY"\n',
         encoding="utf-8",
@@ -166,6 +164,7 @@ async def test_embedding_api_key_is_read_from_env_file(
         pass
 
     assert embedder_kwargs["api_key"] == "sk-gateway"
+    assert embedder_kwargs["base_url"] == "http://localhost:4000"
 
 
 def test_registry_enforces_gateway_by_default(tmp_path: Path) -> None:
@@ -177,13 +176,27 @@ def test_registry_enforces_gateway_by_default(tmp_path: Path) -> None:
     assert registry.gateway.base_url == "http://localhost:4000/v1"
 
 
-def test_repository_embedding_profiles_point_to_gateway() -> None:
+def test_gateway_env_drives_profile_base_url(tmp_path: Path) -> None:
+    env = tmp_path / ".env"
+    env.write_text(
+        "ASSISTANT_GATEWAY_BASE_URL=http://localhost:5000/v1\n",
+        encoding="utf-8",
+    )
+
+    registry = build_model_registry(Settings.load(env, workdir=tmp_path))
+
+    profiles = registry.profiles()
+    assert profiles
+    assert all(p.profile.base_url == "http://localhost:5000/v1" for p in profiles)
+
+
+def test_repository_embedding_profiles_rely_on_gateway_env() -> None:
     path = Path(__file__).resolve().parents[2] / "embeddings.toml"
 
     profiles = load_embedders_file(path).profiles
 
     assert profiles
-    assert all(p.base_url == "http://localhost:4000" for p in profiles)
+    assert all(p.base_url == "" for p in profiles)
 
 
 async def test_skills_folder_is_picked_up_automatically(tmp_path: Path) -> None:

@@ -710,7 +710,6 @@ class CommandHandler:
         profile = ModelProfile.model_validate(
             {
                 "name": name,
-                "base_url": gateway_url,
                 "model": model,
                 "context_window": int(window),
                 "api_key_env": "LITELLM_API_KEY",
