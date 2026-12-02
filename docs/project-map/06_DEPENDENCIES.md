@@ -33,8 +33,11 @@
 | Любой OpenAI-совместимый (Yandex AI Studio, vLLM, LM Studio) | OpenAI-compat API | LLM | через `/add_provider` |
 | OpenAI (эмбеддинги) | `/v1/embeddings` | эмбеддинги через алиас шлюза | `litellm_config.yaml`, `embeddings.toml`, `OPENAI_API_KEY` |
 | Telegram | Bot API | интерфейс | `ASSISTANT_TELEGRAM_BOT_TOKEN`, `ASSISTANT_TELEGRAM_OWNER_ID` |
+| Brave | Web Search API | веб-поиск | `ASSISTANT_WEB_BRAVE_API_KEY` |
+| Tavily | Search API | веб-поиск | `ASSISTANT_WEB_TAVILY_API_KEY` |
 | Bing | RSS search | веб-поиск | без ключа (`adlt=strict`) |
 | Mwmbl | HTTP JSON API | веб-поиск | без ключа |
+| Liquipedia | MCP stdio через `liquipedia-dota2-mcp@0.1.0` | расписание и турниры Dota 2 | Node.js 22+, `ASSISTANT_DOTA2_USER_AGENT` |
 
 ## Файлы конфигурации
 
@@ -70,3 +73,7 @@
 
 Инструкции для команды упоминаются в `README.md` как `docs/TEAM_GUIDE.md`, однако
 **этот файл в репозитории отсутствует** (см. `08_KNOWN_ISSUES_AND_TECH_DEBT.md`).
+
+## MCP stdio dependency
+
+`jsonschema` is a direct runtime dependency used by `core/tools/mcp_stdio.py` to validate MCP input schemas and arguments locally. External `$ref` values are rejected.

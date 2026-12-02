@@ -44,9 +44,16 @@
 
 ### Веб-поиск
 
-- `web_search`: два провайдера в `tools_builtin/web.py::PROVIDERS`:
+- `web_search`: настроенные API имеют приоритет, резервные провайдеры заданы
+  в `tools_builtin/web.py::PROVIDERS`.
+  - Brave: `GET https://api.search.brave.com/res/v1/web/search`, авторизация
+    через `X-Subscription-Token`, ответы `web.results`.
+  - Tavily: `POST https://api.tavily.com/search`, авторизация через Bearer,
+    ответы `results` в режиме `basic`.
   - Bing: `GET https://www.bing.com/search?format=rss&adlt=strict&q=<query>` (RSS/XML).
   - Mwmbl: `GET https://api.mwmbl.org/api/v1/search/?s=<query>` (JSON).
+  - По умолчанию возвращает короткие выдержки из прочитанных страниц в `sources`.
+    Режим `read_sources: false` возвращает только выдачу в `results`.
 - `web_read`: загрузка страниц (HTTP/HTTPS, только публичные адреса), ограничения в
   `tools_builtin/web_pages.py` (MAX_BYTES=1 МБ, MAX_REDIRECTS=4, media types
   text/html|application/xhtml+xml|text/plain).
@@ -58,9 +65,33 @@
 - Требует `ASSISTANT_TELEGRAM_BOT_TOKEN` и `ASSISTANT_TELEGRAM_OWNER_ID`.
 - `interfaces/telegram_smoke.py` — отдельный проверочный бот.
 
+### Google Calendar API
+
+- `google_calendar.py` обращается к `/calendars/primary/events` и `/freeBusy`.
+  Запрос списка ограничен диапазоном дат, поддерживает страницы и раскрывает
+  повторяющиеся события в отдельные вхождения.
+- Локальная авторизация использует OAuth 2.0 с PKCE. Для работы запрашиваются
+  права `calendar.events.owned` и `calendar.freebusy`.
+- Отмена проверяет выбранное событие повторным чтением и использует
+  `If-Match` с версией события, чтобы исключить удаление изменённой записи.
+  Для одного вхождения серии меняет его состояние на `cancelled`. При
+  отмене всей серии удаляет родительскую запись после отдельной проверки.
+- Создание серии передаёт правило `RRULE` и часовой пояс IANA. Google расширяет
+  повторы в этом часовом поясе.
+
+### Liquipedia MCP
+
+- `liquipedia.py` использует JSON-RPC через stdio с локальным
+  `liquipedia-dota2-mcp@0.1.0`. Установка пакета отдельная. Конфигурация
+  `ASSISTANT_DOTA2_USER_AGENT` подключает инструменты в рантайме.
+- MCP-сервер сам запрашивает MediaWiki API Liquipedia, соблюдает интервалы
+  запросов и хранит данные в `liquipedia-mcp/cache.sqlite` внутри каталога данных.
+  Инструменты сохраняют метаданные источника, покрытие и признак устаревших данных.
+
 ## Базы данных / хранилища (локальные)
 
-Все пути — внутри `ASSISTANT_DATA_DIR` (по умолчанию `.assistant/`).
+Все пути — внутри `ASSISTANT_DATA_DIR` (по умолчанию — каталог пользователя
+`ASSISTANT_CONFIG_DIR`; в исторической раскладке — `.assistant/` рядом с workdir).
 
 ### 1. `sessions.db` — история диалогов (SQLite)
 
@@ -77,6 +108,12 @@ CREATE INDEX idx_messages_session ON messages(session_id, id);
 
 Операции: `load(session_id)` (по `ORDER BY id`), `append`, `clear`.
 Также есть `InMemorySessionStore` для тестов.
+
+Рядом лежит `sessions_index.json` (`harness/session_index.py::SessionIndex`) —
+лёгкий индекс сессий по проектам: `id`, `workdir`, `title` (первое сообщение),
+`model` (выбранная модель), `created`, `updated`. Он не дублирует историю, а
+позволяет `--list`/`--resume`, продолжение последней сессии каталога и возврат к
+выбранной модели.
 
 ### 2. `models.db` — пользовательские профили моделей (SQLite)
 
@@ -114,6 +151,22 @@ CREATE TABLE registry_settings (
 
 Реализация: `harness/tracing.py::JsonlTracer`. Каждая строка — JSON одного
 `AgentEvent` (сериализация `AGENT_EVENT_ADAPTER`). Чтение — `read_trace(path)`.
+
+### 5. `reminders.db` — напоминания (SQLite)
+
+`reminders.py::ReminderStore` хранит отдельную запись на канал доставки.
+Общий `group_id` объединяет записи одного напоминания для показа и отмены.
+Срок следующего уведомления и повторные попытки сохраняются для каждого канала.
+
+### 6. `credentials.google_calendar.key` — авторизация календаря
+
+Токен обновления зашифрован мастер-ключом `ASSISTANT_SECRET_KEY`. Токен
+доступа хранится в памяти процесса и обновляется по мере необходимости.
+`/calendar` включает инструменты сразу после авторизации. Настройки клиента
+и ключ из мастера импортируются в локальный `.env`.
+
+Результаты приватных задач доступны в памяти для того же профиля модели
+до 15 минут. Общая история и трассировка пропускают эти задачи.
 
 ## Локальная конфигурация
 

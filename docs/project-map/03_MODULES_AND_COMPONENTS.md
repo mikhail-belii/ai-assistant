@@ -7,7 +7,7 @@
 | Файл | Ключевые сущности | Назначение |
 |---|---|---|
 | `messages.py` | `Role`, `Message`, `ToolCall`, `Usage`, `GenerationSettings`, `LLMResponse` | сообщения диалога, использование токенов |
-| `tasks.py` | `Task`, `TaskSource` (`owner`/`autonomous`), `Budget` | задача и лимиты |
+| `tasks.py` | `Task`, `TaskSource` (`owner`/`autonomous`), `Budget` | задача, лимиты и признак приватного календарного поручения |
 | `tools.py` | `Tool`, `ToolSpec`, `ToolResult`, `ToolContext`, `ToolError`, `RiskLevel` (SAFE/WRITE/DANGEROUS), `ToolProvider` | контракт инструмента |
 | `events.py` | `AgentEvent` (union с discriminator `type`), `EventSink`, `AGENT_EVENT_ADAPTER` | все события запуска |
 | `llm.py` | `LLMClient` (Protocol), `LLMError` | контракт LLM-клиента |
@@ -82,6 +82,7 @@
 | `docker_sandbox.py` | `DockerSandbox` | `run()` через `docker run` в изолированном контейнере (`--network none`, не-root, read-only, лимиты), таймаут, kill, обрезка |
 | `sandbox_settings.py` | `load_image`, `save_image` | персистентность выбранного образа песочницы в `.assistant/sandbox.json` |
 | `sessions.py` | `SqliteSessionStore`, `InMemorySessionStore` | история сообщений |
+| `session_index.py` | `SessionIndex`, `SessionEntry` | индекс сессий по проектам в `sessions_index.json`: рабочий каталог, заголовок, выбранная модель, время |
 | `tracing.py` | `JsonlTracer`, `read_trace`, `EventBroadcaster` | JSONL-трейсы, чтение трейсов, рассылка событий |
 
 ## app — композиция
@@ -96,14 +97,20 @@
 `ContextManager`, `web_safety`) → `SqliteSessionStore` + `JsonlTracer` →
 `AgentRuntime`.
 
+Если интерфейс передал каналы доставки, сборка регистрирует инструменты
+напоминаний и подключает `ReminderService` к жизненному циклу рантайма.
+
 ## interfaces — UI
 
 | Файл | Сущность | Ответственность |
 |---|---|---|
-| `cli.py` | `run_cli`, `console_loop`, `ConsoleRenderer`, `ConsolePrompter`, `ConsoleApprovalHandler`, `main` | консоль; единый стиль служебных выводов `[имя] … [/имя]`; при наличии Telegram-токена запускает и бота |
-| `commands.py` | `CommandHandler`, `ChatState`, `Prompter` | команды `/help /models /model /default /add_provider /remove_provider /check /new /skill /logs /usage /show /sandbox` |
-| `display.py` | `OutputCategory`, `OutputFilter`, `parse_switch` | категории системных выводов и их видимость (команда `/show`) |
+| `cli.py` | `run_cli`, `console_loop`, `ConsoleRenderer`, `ConsolePrompter`, `ConsoleApprovalHandler`, `main`, `CliOptions`, `parse_cli_args`, `resolve_session` | консоль; флаги `-c/--continue -n/--new -r/--resume -l/--list`; сессии по проекту; при наличии Telegram-токена запускает и бота |
+| `commands.py` | `CommandHandler`, `ChatState`, `Prompter`, `ConfigSetting`, `CONFIG_SETTINGS` | команды `/help /models /model /default /add_provider /remove_provider /check /new /skill /logs /config /usage /show /sandbox /calendar`; `/config` пишет настройки в `.env` (через `env_file.write_env_values`) и применяет на лету (`sandbox_backend`, `sandbox_image`, `sandbox_network`, `log_level`) |
+| `display.py` | `OutputCategory`, `OutputFilter`, `parse_switch`, `DEFAULT_HIDDEN` | категории системных выводов; `prompt`/`memory`/`history`/`steps` скрыты по умолчанию (команда `/show`) |
+| `welcome.py` | `render_welcome`, `prompt_text`, `resolve_accent`, `paint`, `supports_color` | приветственный экран: ASCII-баннер, рамка с проектом/моделью/сессией; акцент из `ASSISTANT_UI_COLOR` (имя/HEX/0–255), ASCII-фолбэк |
 | `telegram.py` | `TelegramInterface`, `TelegramPrompter`, `send_text` | бот: обработка сообщений, inline-подтверждения (`approval:` callbacks) |
+| `approval_prompt.py` | `format_approval` | общий текст запроса разрешения для консоли и Telegram |
+| `google_calendar_auth.py` | `authorize_calendar`, `prepare_calendar_settings`, `revoke_calendar` | мастер `/calendar`, импорт Desktop JSON и локальный OAuth |
 | `telegram_smoke.py` | `run`, `main` | проверочный бот (отвечает на `/start`) |
 
 ## tools_builtin — встроенные инструменты
@@ -111,15 +118,37 @@
 | Инструмент | Файл | Риск | Назначение |
 |---|---|---|---|
 | `list_files` | `filesystem.py` | SAFE | список файлов, скрывает служебные |
-| `read_file` | `filesystem.py` | SAFE | чтение файла, запрет секретов, ограничение workdir |
+| `read_file` | `filesystem.py` | SAFE | чтение файлов проекта, запрет доступа к секретам и данным ассистента |
 | `run_command` | `shell.py` | DANGEROUS | команда оболочки в workdir |
 | `remember` | `memory.py` | SAFE | сохранить факт в память |
 | `forget` | `memory.py` | SAFE | удалить записи по тексту |
 | `clear_all` | `memory.py` | DANGEROUS | очистить всю память (подтверждение фразой) |
-| `web_search` | `web.py` | SAFE | поиск через Bing RSS + Mwmbl |
+| `web_search` | `web.py` | SAFE | поиск через Brave и Tavily при наличии ключей, резерв Bing RSS и Mwmbl, чтение верхних ссылок |
 | `web_read` | `web.py` | SAFE | чтение страниц, извлечение фрагментов |
+| `create_reminder`, `cancel_reminder` | `reminders.py` | WRITE | поставить или отменить напоминание владельца. При создании возвращает текст подтверждения для владельца |
+| `list_reminders` | `reminders.py` | SAFE | получить активные напоминания владельца |
+| `calendar_list_events`, `calendar_find_free_time`, `calendar_get_series` | `calendar.py` | SAFE | расписание, свободные интервалы и проверка серии владельца |
+| `calendar_create_event`, `calendar_cancel_event` | `calendar.py` | DANGEROUS | создание события или серии, отмена одного события или всей серии |
+| `search_dota2_entities`, `get_dota2_tournament`, `list_dota2_matches` | `dota2.py` | SAFE | поиск турнира или команды, детали турнира и матчи через Liquipedia MCP |
 | — | `web_pages.py` | — | `read_page`, `WebPage`, HTML-парсер, SSRF-защита |
 | — | `web_safety.py` | — | `WebSafetyPolicy`: профили, домены, скрытие секретов |
+
+## google_calendar.py
+
+`GoogleCalendar` работает с Calendar API через OAuth. `CalendarCredentials`
+хранит токен обновления в файле, зашифрованном через существующий `SecretBox`.
+`CalendarConnection` в `tools_builtin/calendar.py` включает инструменты
+в общем реестре после подключения и убирает их при отзыве доступа.
+
+## calendar_privacy.py
+
+Распознаёт запросы календаря, фильтрует старые календарные реплики при
+чтении истории и хранит недавние приватные обращения в памяти.
+
+## liquipedia.py
+
+`LiquipediaClient` запускает локальный сервер, устанавливает MCP-сессию и
+передаёт только три операции чтения. При остановке рантайм закрывает процесс.
 
 ## skills — каталог скиллов
 
@@ -132,7 +161,7 @@
 
 | Файл | Сущность | Ответственность |
 |---|---|---|
-| `store.py` | `ChromaMemoryStore`, `select_recall_items` | `recall` (embedding + cosine score), `remember`, `forget`, `forget_by_query`, `clear_all`, реиндексация при смене модели, word-recall fallback, лимит записей |
+| `store.py` | `ChromaMemoryStore`, `select_recall_items` | `recall` (embedding + cosine score), `remember`, `forget`, `forget_by_query`, `clear_all`, реиндексация при смене модели, word-recall fallback (при недоступных embeddings — короткое предупреждение один раз и кулдаун), лимит записей |
 | `embedder.py` | `Embedder`, `OpenAICompatibleEmbedder` | эмбеддинги через `/v1/embeddings` шлюза, метаданные задачи, префиксы query/document |
 
 ## observability — телеметрия
@@ -163,3 +192,7 @@ Phoenix (проект `ai-assistant`).
 | Файл | Сущность |
 |---|---|
 | `fakes.py` | `FakeLLMClient`, `ScriptedByTaskLLM`, `EchoTool`, `DangerousEchoTool`, `SleepTool`, `ScriptedApprovalHandler`, `RecordingEventSink`, `InMemoryMemoryStore`, хелперы `reply_text`, `reply_tool_calls`, `call` |
+
+## MCP stdio
+
+`core/tools/mcp_stdio.py` provides opt-in local MCP stdio servers through `ASSISTANT_MCP_SERVERS`. `app/bootstrap.py` validates server configuration and adds the provider to the shared `ToolRegistry`, so CLI and Telegram share the same tools. Each list or call launches a server process, initializes the JSON-RPC session, supports `tools/list` cursors, and terminates the child when complete. Tool schemas are preserved; names are prefixed with the server name; server risk defaults to `dangerous`.

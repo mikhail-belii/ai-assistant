@@ -22,3 +22,4 @@ class Task(BaseModel):
     model: str | None = None
     # Канал, из которого пришла задача; добавлено с дефолтом для обратной совместимости.
     interface: str = "cli"
+    private_calendar: bool = False

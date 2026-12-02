@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -305,3 +306,24 @@ class TestEmbedderPrefixes:
         ]
         assert "test-model" in embedder.signature
         assert "query: " in embedder.signature
+
+
+class _FailingEmbedder(Embedder):
+    async def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        raise RuntimeError("embedding service down")
+
+
+@pytest.mark.asyncio
+async def test_recall_falls_back_without_traceback(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = ChromaMemoryStore(data_dir=tmp_path, embedder=_FailingEmbedder())
+
+    with caplog.at_level(logging.WARNING, logger="assistant.memory.store"):
+        items = await store.recall("что-нибудь")
+
+    assert items == []
+    warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
+    assert warnings
+    # Для ожидаемого сбоя embeddings не печатаем traceback — только короткое предупреждение.
+    assert all(record.exc_info is None for record in warnings)

@@ -1,25 +1,42 @@
 from __future__ import annotations
 
 import asyncio
-import json
+import logging
 from collections.abc import AsyncGenerator, Callable, Coroutine
 from contextlib import asynccontextmanager, suppress
 from uuid import uuid4
 
 from aiogram import Bot, Dispatcher, F
 from aiogram.exceptions import TelegramAPIError
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    LinkPreviewOptions,
+    Message,
+)
 
+from assistant.config import Settings
 from assistant.core.contracts import ApprovalHandler, Decision, RiskLevel, RunFailed, Task, ToolCall
 from assistant.core.runtime import AgentRuntime
+from assistant.harness.session_index import SessionIndex
+from assistant.interfaces.approval_prompt import format_approval
 from assistant.interfaces.commands import ChatState, CommandHandler
 from assistant.observability import set_interface
 
+_TEXT_CHUNK_SIZE = 2000  # Leave room for supplementary Unicode characters.
+logger = logging.getLogger(__name__)
 
-async def send_text(bot: Bot, chat_id: int, text: str) -> None:
-    # Leave room for supplementary Unicode characters in the Telegram length limit.
-    for offset in range(0, len(text), 2000):
-        await bot.send_message(chat_id, text[offset : offset + 2000])
+
+async def send_text(bot: Bot, chat_id: int, text: str, *, private: bool = False) -> None:
+    for offset in range(0, len(text), _TEXT_CHUNK_SIZE):
+        chunk = text[offset : offset + _TEXT_CHUNK_SIZE]
+        if private:
+            await bot.send_message(
+                chat_id, chunk, link_preview_options=LinkPreviewOptions(is_disabled=True)
+            )
+        else:
+            await bot.send_message(chat_id, chunk)
 
 
 class TelegramPrompter:
@@ -35,10 +52,18 @@ class TelegramPrompter:
 
 
 class TelegramInterface:
-    def __init__(self, bot: Bot, owner_id: int, console_approval: ApprovalHandler) -> None:
+    def __init__(
+        self,
+        bot: Bot,
+        owner_id: int,
+        console_approval: ApprovalHandler,
+        *,
+        settings: Settings | None = None,
+    ) -> None:
         self.bot = bot
         self.owner_id = owner_id
         self.console_approval = console_approval
+        self.settings = settings
         self.dispatcher = Dispatcher()
         self._chats: dict[str, int] = {}
         self._pending: dict[str, tuple[int, asyncio.Future[Decision]]] = {}
@@ -54,16 +79,7 @@ class TelegramInterface:
         self.dispatcher.callback_query.register(
             self._confirm, F.from_user.id == self.owner_id, F.data.startswith("approval:")
         )
-        identity = await self.bot.get_me()
-        print(f"Telegram: https://t.me/{identity.username}")
-        polling = asyncio.create_task(
-            self.dispatcher.start_polling(  # pyright: ignore[reportUnknownMemberType]
-                self.bot,
-                handle_signals=False,
-                close_bot_session=False,
-                allowed_updates=["message", "callback_query"],
-            )
-        )
+        polling = asyncio.create_task(self._run_polling())
         try:
             yield
         finally:
@@ -75,10 +91,32 @@ class TelegramInterface:
             with suppress(asyncio.CancelledError):
                 await polling
 
+    async def _run_polling(self) -> None:
+        try:
+            identity = await self.bot.me()
+            logger.info("Telegram: https://t.me/%s", identity.username)
+            await self.dispatcher.start_polling(  # pyright: ignore[reportUnknownMemberType]
+                self.bot,
+                handle_signals=False,
+                close_bot_session=False,
+                allowed_updates=["message", "callback_query"],
+            )
+        except (TelegramAPIError, OSError) as exc:
+            logger.warning("Telegram недоступен (%s). CLI продолжает работу.", type(exc).__name__)
+
     def _message_handler(
         self, runtime: AgentRuntime, state: ChatState
     ) -> Callable[[Message], Coroutine[None, None, None]]:
-        commands = CommandHandler(runtime)
+        commands = CommandHandler(runtime, local_calendar=False, settings=self.settings)
+        index = (
+            SessionIndex(self.settings.resolved_data_dir() / "sessions_index.json")
+            if self.settings is not None
+            else None
+        )
+        if index is not None:
+            entry = index.get(state.session_id)
+            if entry is not None and entry.model and entry.model in commands.registry.names():
+                state.model = entry.model
 
         async def handle(message: Message) -> None:
             set_interface("telegram")
@@ -94,17 +132,37 @@ class TelegramInterface:
                 elif name == "/help":
                     await message.answer(
                         "Команды Telegram: /start, /help, /models, /model, /check, /new, "
-                        "/usage, /show.\n"
+                        "/usage, /show, /config, /sandbox, /calendar.\n"
                         "Скиллы: /skill <имя> [задача], "
                         "например /skill web-research <запрос>."
                     )
-                elif name in {"/models", "/model", "/check", "/new", "/usage", "/skill", "/show"}:
+                elif name in {
+                    "/models",
+                    "/model",
+                    "/check",
+                    "/new",
+                    "/usage",
+                    "/skill",
+                    "/show",
+                    "/config",
+                    "/sandbox",
+                    "/calendar",
+                }:
                     if name == "/new" and not runtime.is_idle():
                         await message.answer("Дождись завершения задач перед очисткой истории.")
                         return
                     await commands.handle(
                         f"{name} {argument}", state, TelegramPrompter(self.bot, chat_id)
                     )
+                    if index is not None and self.settings is not None:
+                        entry = index.get(state.session_id)
+                        current = entry.model if entry is not None else None
+                        if state.model != current:
+                            index.set_model(
+                                state.session_id,
+                                str(self.settings.resolved_workdir()),
+                                state.model,
+                            )
                 else:
                     await message.answer("Команда недоступна в Telegram. Список команд: /help.")
                 return
@@ -121,7 +179,12 @@ class TelegramInterface:
                 if isinstance(result, RunFailed):
                     await message.answer(f"Задача завершилась ошибкой. Трейс: {task.id}")
                 else:
-                    await send_text(self.bot, chat_id, result.answer or "Задача завершена.")
+                    await send_text(
+                        self.bot,
+                        chat_id,
+                        result.answer or "Задача завершена.",
+                        private=handle.task.private_calendar,
+                    )
             finally:
                 self._chats.pop(task.id, None)
 
@@ -145,12 +208,26 @@ class TelegramInterface:
         )
         message = None
         try:
-            details = json.dumps(call.arguments, ensure_ascii=False, indent=2)
-            description = f"Запрос {key[:8]} · {call.name} ({risk})\n{details}"
-            await send_text(self.bot, chat_id, description)
-            message = await self.bot.send_message(
-                chat_id, f"Разрешить действие {key[:8]}?", reply_markup=keyboard
-            )
+            details = format_approval(task, call, risk)
+            question = "Разрешить это действие?"
+            prompt = f"{details}\n\n{question}"
+            if len(prompt) > _TEXT_CHUNK_SIZE:
+                await send_text(
+                    self.bot,
+                    chat_id,
+                    f"Запрос {key[:8]}\n\n{details}",
+                    private=task.private_calendar,
+                )
+                prompt = f"{question} Запрос {key[:8]}"
+            if task.private_calendar:
+                message = await self.bot.send_message(
+                    chat_id,
+                    prompt,
+                    reply_markup=keyboard,
+                    link_preview_options=LinkPreviewOptions(is_disabled=True),
+                )
+            else:
+                message = await self.bot.send_message(chat_id, prompt, reply_markup=keyboard)
             return await asyncio.wait_for(future, timeout=120)
         except TimeoutError:
             return Decision.deny("Владелец не ответил вовремя.")

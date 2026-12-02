@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from typing import Literal
 from urllib.parse import parse_qsl, unquote, urlsplit
 
+from assistant.liquipedia import DOTA2_TOOLS
+
 WebProfile = Literal["protected", "adult"]
 WEB_TOOLS = frozenset({"web_search", "web_read"})
 BLOCKED_QUERY = "Запрос остановлен настройками безопасности веб-поиска."
@@ -146,7 +148,7 @@ class WebSafetyPolicy:
         )
 
     def filter_answer(self, answer: str, used_tools: set[str]) -> str:
-        if not WEB_TOOLS.intersection(used_tools):
+        if not (WEB_TOOLS | DOTA2_TOOLS).intersection(used_tools):
             return answer
         lines = answer.splitlines()
         cleaned = [self.clean_text(line) for line in lines]

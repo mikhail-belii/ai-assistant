@@ -22,6 +22,7 @@ SECRET_PATTERNS = (
     "secrets.*",
     ".netrc",
     ".pypirc",
+    "auth_connect.log",
 )
 SECRET_EXCEPTIONS = (".env.example", ".env.sample", ".env.template")
 HIDDEN_DIRS = frozenset(
@@ -53,6 +54,27 @@ def resolve_inside(workdir: Path, relative: str) -> Path:
     return target
 
 
+def _deny_app_data(target: Path, workdir: Path, data_dir: Path | None) -> None:
+    root = workdir.resolve()
+    default_data = (root / ".assistant").resolve()
+    configured = data_dir.resolve() if data_dir is not None else default_data
+    if configured != root:
+        in_configured = target.is_relative_to(configured)
+    else:
+        parts = target.relative_to(root).parts
+        first = parts[0].partition("-")[0] if parts else ""
+        in_configured = first in {
+            "sessions.db",
+            "traces",
+            "chroma_memory",
+            "models.db",
+            "usage.db",
+            "reminders.db",
+        }
+    if target.is_relative_to(default_data) or in_configured:
+        raise ToolError("Доступ инструментов к локальным данным и истории ассистента запрещён.")
+
+
 class ListFilesArgs(BaseModel):
     path: str = Field(
         default=".", description="Папка относительно корня проекта, например '.' или 'src'"
@@ -67,8 +89,12 @@ class ListFilesTool(Tool[ListFilesArgs]):
     )
     args_model = ListFilesArgs
 
+    def __init__(self, data_dir: Path | None = None) -> None:
+        self._data_dir = data_dir
+
     async def run(self, args: ListFilesArgs, ctx: ToolContext) -> ToolResult:
         folder = resolve_inside(ctx.workdir, args.path)
+        _deny_app_data(folder, ctx.workdir, self._data_dir)
         if not folder.is_dir():
             raise ToolError(f"'{args.path}' не является папкой")
         items = [
@@ -91,8 +117,12 @@ class ReadFileTool(Tool[ReadFileArgs]):
     )
     args_model = ReadFileArgs
 
+    def __init__(self, data_dir: Path | None = None) -> None:
+        self._data_dir = data_dir
+
     async def run(self, args: ReadFileArgs, ctx: ToolContext) -> ToolResult:
         file = resolve_inside(ctx.workdir, args.path)
+        _deny_app_data(file, ctx.workdir, self._data_dir)
         if is_secret(file):
             raise ToolError(
                 f"Доступ запрещён: '{args.path}' может содержать секреты (ключи, пароли). "

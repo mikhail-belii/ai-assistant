@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import argparse
 import asyncio
 import getpass
 import json
+import sys
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 
 from aiogram import Bot
@@ -12,7 +15,6 @@ from assistant.app import Plugins, build_runtime
 from assistant.config import Settings
 from assistant.core.contracts import (
     AgentEvent,
-    ApprovalRequested,
     ApprovalResolved,
     ContextCompacted,
     Decision,
@@ -31,13 +33,90 @@ from assistant.core.contracts import (
     ToolCallStarted,
 )
 from assistant.core.runtime import AgentRuntime
+from assistant.first_run import ensure_user_config
+from assistant.harness.session_index import SessionIndex
+from assistant.interfaces.approval_prompt import format_approval
 from assistant.interfaces.commands import ChatState, CommandHandler
 from assistant.interfaces.display import OutputCategory, OutputFilter
-from assistant.interfaces.telegram import TelegramInterface
+from assistant.interfaces.telegram import TelegramInterface, send_text
+from assistant.interfaces.welcome import prompt_text, render_welcome
 from assistant.observability import configure_logging, set_interface
+from assistant.reminders import Channel, ReminderDelivery
+from assistant.tools_builtin.reminders import CreateReminderTool
 
 CLI_SESSION_ID = "console"
 YES = {"y", "yes", "д", "да"}
+
+
+@dataclass
+class CliOptions:
+    new: bool = False
+    resume: str | None = None
+    list: bool = False
+
+
+def parse_cli_args(argv: Sequence[str]) -> CliOptions:
+    parser = argparse.ArgumentParser(
+        prog="assistant",
+        description="Персональный ИИ-ассистент: интерактивный чат с текущим каталогом.",
+    )
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
+        "-c",
+        "--continue",
+        dest="continue_",
+        action="store_true",
+        help="продолжить последнюю сессию этого каталога (поведение по умолчанию)",
+    )
+    group.add_argument("-n", "--new", action="store_true", help="начать новую сессию")
+    group.add_argument("-r", "--resume", metavar="ID", help="продолжить сессию с указанным ID")
+    group.add_argument("-l", "--list", action="store_true", help="показать сессии каталога и выйти")
+    args = parser.parse_args(list(argv))
+    return CliOptions(new=bool(args.new), resume=args.resume, list=bool(args.list))
+
+
+def resolve_session(
+    index: SessionIndex,
+    workdir: str,
+    options: CliOptions,
+    *,
+    legacy_available: bool = False,
+) -> str:
+    if options.new:
+        return index.new_session(workdir)
+    if options.resume is not None:
+        return options.resume
+    latest = index.latest(workdir)
+    if latest is not None:
+        return latest.id
+    if legacy_available:
+        return CLI_SESSION_ID
+    return index.new_session(workdir)
+
+
+async def _prepare_session(
+    index: SessionIndex, runtime: AgentRuntime, workdir: Path, options: CliOptions
+) -> str:
+    workdir_text = str(workdir)
+    legacy_available = False
+    if not options.new and options.resume is None and index.empty():
+        legacy_available = bool(await runtime.load_history(CLI_SESSION_ID))
+    session_id = resolve_session(index, workdir_text, options, legacy_available=legacy_available)
+    index.record(session_id, workdir_text)
+    return session_id
+
+
+def _print_sessions(index: SessionIndex, workdir: Path) -> None:
+    entries = index.entries(str(workdir))
+    if not entries:
+        print("Сессий для этого каталога пока нет. Запустите assistant, чтобы начать.")
+        return
+    print(f"Сессии для {workdir} (свежие выше):")
+    for entry in entries:
+        title = entry.title or "(без сообщений)"
+        model = entry.model or "-"
+        print(f"  {entry.id}  {entry.updated[:19]}  {model:<14}  {title}")
+    print("Продолжить: assistant --resume <id>")
 
 
 def _duration_label(name: str, duration_ms: int | None) -> str:
@@ -64,8 +143,14 @@ def _call_text(call: ToolCall) -> str:
 class ConsoleRenderer:
     """Выводит события агента, фильтруя системные блоки по категориям."""
 
-    def __init__(self, outputs: OutputFilter | None = None) -> None:
+    def __init__(
+        self,
+        outputs: OutputFilter | None = None,
+        *,
+        settings: Settings | None = None,
+    ) -> None:
         self.outputs = outputs or OutputFilter()
+        self._settings = settings
         self._prompt_shown: str | None = None
         self._prompt_was_visible = self.outputs.enabled(OutputCategory.PROMPT)
 
@@ -108,10 +193,26 @@ class ConsoleRenderer:
         if self.outputs.enabled(category):
             print("\n".join(_lines(name, text, duration_ms)))
 
-    def startup(self, model: str, history_count: int) -> None:
-        self.tag("модель", model, OutputCategory.MODEL)
-        self.tag("история чата", f"{history_count} сообщений", OutputCategory.HISTORY)
-        self.tag("команды", "/help. Выход: /exit.", OutputCategory.RUNTIME)
+    def welcome(
+        self,
+        *,
+        model: str,
+        session: str,
+        workdir: Path | None,
+        history: int,
+    ) -> None:
+        project = workdir.name if workdir is not None else Path.cwd().name
+        accent = self._settings.ui_color if self._settings is not None else None
+        print(
+            render_welcome(
+                project=project,
+                model=model,
+                session=session,
+                history=history,
+                accent=accent,
+            )
+        )
+        print()
 
     def show_history(self, history: Sequence[Message]) -> None:
         """Показать всё, что было и будет отправлено модели как история чата."""
@@ -176,12 +277,6 @@ class ConsoleRenderer:
                     f"убрано старых сообщений: {event.dropped_messages}",
                     OutputCategory.CONTEXT,
                 )
-            case ApprovalRequested():
-                self.block(
-                    "подтверждение",
-                    f"{_call_text(event.call)}\nриск: {event.risk}",
-                    OutputCategory.APPROVAL,
-                )
             case ApprovalResolved():
                 verdict = (
                     "разрешено" if event.approved else f"отклонено: {event.reason or 'без причины'}"
@@ -191,8 +286,12 @@ class ConsoleRenderer:
                     f"{event.call.name}, {event.decided_by}: {verdict}",
                     OutputCategory.APPROVAL,
                 )
-            case ToolCallStarted():
+            case ToolCallStarted() if event.call.name != CreateReminderTool.name:
                 self.block("вызов инструмента", _call_text(event.call), OutputCategory.TOOLS)
+            case ToolCallFinished() if (
+                event.call.name == CreateReminderTool.name and not event.result.is_error
+            ):
+                pass  # Успешное создание отображается в ответе ассистента.
             case ToolCallFinished():
                 status = "ошибка" if event.result.is_error else "ок"
                 self.block(
@@ -241,59 +340,113 @@ class ConsolePrompter:
 
 class ConsoleApprovalHandler:
     async def request(self, task: Task, call: ToolCall, risk: RiskLevel) -> Decision:
-        del task, call, risk  # детали вызывает событие ApprovalRequested
+        print("\n".join(_lines("подтверждение", format_approval(task, call, risk))), flush=True)
         answer = await asyncio.to_thread(
-            input, "[подтверждение] Разрешить? [y — да / иначе причина отказа]: "
+            input, "Разрешить это действие? [y/да — разрешить, Enter или причина — отклонить]: "
         )
         if answer.strip().lower() in YES:
             return Decision.approve()
         return Decision.deny(answer.strip())
 
 
-async def run_cli(env_file: Path = Path(".env")) -> None:
-    settings = Settings.load(env_file)
+async def run_cli(settings: Settings, options: CliOptions) -> None:
     set_interface("cli")
+    workdir = settings.resolved_workdir()
+    index = SessionIndex(settings.resolved_data_dir() / "sessions_index.json")
+    if options.list:
+        _print_sessions(index, workdir)
+        return
     console_approval = ConsoleApprovalHandler()
+    deliveries: dict[Channel, ReminderDelivery] = {
+        "console": ReminderDelivery("console", show_reminder)
+    }
     secret = settings.telegram_bot_token
     token = secret.get_secret_value().strip() if secret is not None else ""
     if token:
-        if settings.telegram_owner_id is None or settings.telegram_owner_id <= 0:
+        owner_id = settings.telegram_owner_id
+        if owner_id is None or owner_id <= 0:
             raise SystemExit("Укажи числовой ASSISTANT_TELEGRAM_OWNER_ID в .env.")
         async with Bot(token) as bot:
-            telegram = TelegramInterface(bot, settings.telegram_owner_id, console_approval)
-            runtime = await build_runtime(settings, Plugins(owner_approval=telegram))
-            async with runtime, telegram.polling(runtime, CLI_SESSION_ID):
-                await console_loop(runtime)
+
+            async def notify_telegram(text: str) -> None:
+                await send_text(bot, owner_id, text)
+
+            deliveries["telegram"] = ReminderDelivery(f"telegram:{owner_id}", notify_telegram)
+            telegram = TelegramInterface(bot, owner_id, console_approval, settings=settings)
+            runtime = await build_runtime(
+                settings, Plugins(owner_approval=telegram, reminder_deliveries=deliveries)
+            )
+            session_id = await _prepare_session(index, runtime, workdir, options)
+            async with runtime, telegram.polling(runtime, session_id):
+                await console_loop(runtime, session_id, index, workdir, settings)
         return
 
-    runtime = await build_runtime(settings, Plugins(owner_approval=console_approval))
+    runtime = await build_runtime(
+        settings, Plugins(owner_approval=console_approval, reminder_deliveries=deliveries)
+    )
+    session_id = await _prepare_session(index, runtime, workdir, options)
     async with runtime:
-        await console_loop(runtime)
+        await console_loop(runtime, session_id, index, workdir, settings)
 
 
-async def console_loop(runtime: AgentRuntime) -> None:
-    commands = CommandHandler(runtime)
+async def show_reminder(text: str) -> None:
+    safe_text = "".join(char for char in text if char.isprintable() or char == "\n")
+    await asyncio.to_thread(print, f"\n{safe_text}\n", flush=True)
+
+
+async def console_loop(
+    runtime: AgentRuntime,
+    session_id: str = CLI_SESSION_ID,
+    index: SessionIndex | None = None,
+    workdir: Path | None = None,
+    settings: Settings | None = None,
+) -> None:
+    commands = CommandHandler(runtime, settings=settings)
     io = ConsolePrompter()
-    state = ChatState(session_id=CLI_SESSION_ID)
-    renderer = ConsoleRenderer(state.outputs)
+    state = ChatState(session_id=session_id)
+    if index is not None:
+        entry = index.get(session_id)
+        if entry is not None and entry.model and entry.model in commands.registry.names():
+            state.model = entry.model
+    renderer = ConsoleRenderer(state.outputs, settings=settings)
 
-    history = await runtime.sessions.load(state.session_id)
-    renderer.startup(commands.current_model(state) or "не настроена", len(history))
+    def persist_model() -> None:
+        if index is None or workdir is None:
+            return
+        entry = index.get(state.session_id)
+        current = entry.model if entry is not None else None
+        if state.model != current:
+            index.set_model(state.session_id, str(workdir), state.model)
+
+    history = await runtime.load_history(state.session_id)
+    renderer.welcome(
+        model=commands.current_model(state) or "не настроена",
+        session=state.session_id,
+        workdir=workdir,
+        history=len(history),
+    )
     renderer.show_history(history)
-    print()
 
     while True:
-        text = (await asyncio.to_thread(input, "Вы: ")).strip()
+        text = (
+            await asyncio.to_thread(
+                input,
+                prompt_text(settings.ui_color if settings is not None else None),
+            )
+        ).strip()
         if not text:
             continue
         if text == "/exit":
             break
         if CommandHandler.is_command(text):
             await commands.handle(text, state, io)
+            persist_model()
             print()
             continue
 
         task = Task(text=text, session_id=state.session_id, model=state.model)
+        if index is not None and workdir is not None:
+            index.record(state.session_id, str(workdir), title=text)
         handle = await runtime.submit(task)
         async for event in handle.events():
             renderer.show(event)
@@ -301,8 +454,11 @@ async def console_loop(runtime: AgentRuntime) -> None:
 
 
 def main() -> None:
-    configure_logging(Settings.load())
+    options = parse_cli_args(sys.argv[1:])
+    ensure_user_config(Settings.config_dir_path())
+    settings = Settings.load(Settings.discover_env_file())
+    configure_logging(settings)
     try:
-        asyncio.run(run_cli())
+        asyncio.run(run_cli(settings, options))
     except (KeyboardInterrupt, EOFError):
         print()

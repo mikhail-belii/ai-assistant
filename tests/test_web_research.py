@@ -11,11 +11,10 @@ from assistant.core.contracts import (
     LLMResponded,
     RunFinished,
     Task,
-    ToolCall,
     ToolCallFinished,
     ToolContext,
 )
-from assistant.harness import InMemorySessionStore
+from assistant.harness import InMemorySessionStore, Policy, PolicySet
 from assistant.interfaces.commands import CommandHandler
 from assistant.testing import FakeLLMClient, call, reply_text, reply_tool_calls
 from assistant.tools_builtin import web, web_pages
@@ -27,6 +26,86 @@ _RSS = (
     "<rss><channel><item><title>Original article</title>"
     f"<link>{_URL}?utm_source=search</link></item></channel></rss>"
 )
+
+
+@pytest.mark.parametrize("api_available", [True, False])
+async def test_configured_search_apis_are_used_before_keyless_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    api_available: bool,
+) -> None:
+    hosts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        hosts.append(request.url.host)
+        if request.url.host == "api.search.brave.com":
+            assert request.method == "GET"
+            assert request.url.path == "/res/v1/web/search"
+            assert request.headers["X-Subscription-Token"] == "brave-test-key"
+            assert dict(request.url.params) == {
+                "q": "проверка",
+                "count": "4",
+                "safesearch": "strict",
+                "result_filter": "web",
+            }
+            return httpx.Response(
+                200 if api_available else 429,
+                json={"web": {"results": [{"url": _URL, "title": "Brave result"}]}},
+            )
+        if request.url.host == "api.tavily.com":
+            assert request.method == "POST" and request.url.path == "/search"
+            assert request.headers["Authorization"] == "Bearer tavily-test-key"
+            assert json.loads(request.content) == {
+                "query": "проверка",
+                "max_results": 4,
+                "search_depth": "basic",
+                "auto_parameters": False,
+                "include_answer": False,
+                "include_raw_content": False,
+                "safe_search": True,
+            }
+            return httpx.Response(
+                200 if api_available else 401,
+                json={"results": [{"url": _URL, "title": "Tavily result"}]},
+            )
+        assert "Authorization" not in request.headers
+        assert "X-Subscription-Token" not in request.headers
+        if request.url.host == "www.bing.com":
+            return httpx.Response(200, text=_RSS)
+        assert request.url.host == "api.mwmbl.org"
+        return httpx.Response(200, json=[])
+
+    client = httpx.AsyncClient
+
+    def mocked_client(**kwargs: Any) -> httpx.AsyncClient:
+        return client(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(web.httpx, "AsyncClient", mocked_client)
+    env = tmp_path / ".env"
+    env.write_text(
+        "ASSISTANT_WEB_BRAVE_API_KEY=brave-test-key\n"
+        "ASSISTANT_WEB_TAVILY_API_KEY=tavily-test-key\n",
+        encoding="utf-8",
+    )
+    settings = Settings.load(env, workdir=tmp_path, memory_enabled=False)
+    runtime = await build_runtime(settings, Plugins(session_store=InMemorySessionStore()))
+    result = await runtime.agent.tools.execute(
+        call("web_search", query="проверка", read_sources=False),
+        ToolContext(task=Task(text="Найди информацию"), workdir=tmp_path),
+    )
+    assert not result.is_error
+    data = json.loads(result.content)
+    assert data["results"][0]["url"] == _URL
+    assert "test-key" not in result.content
+    assert set(hosts[:2]) == {"api.search.brave.com", "api.tavily.com"}
+    if api_available:
+        assert len(hosts) == 2
+        assert data["results"][0]["found_by"] == ["Brave", "Tavily"]
+    else:
+        assert set(hosts[2:]) == {"www.bing.com", "api.mwmbl.org"}
+        assert data["providers"]["Brave"] == "HTTP 429"
+        assert data["providers"]["Tavily"] == "HTTP 401"
+        assert data["results"][0]["found_by"] == ["Bing"]
 
 
 @pytest.mark.parametrize("mwmbl_status", [200, 503])
@@ -57,7 +136,7 @@ async def test_search_detects_duplicate_sources_and_accepts_partial_results(
 
     monkeypatch.setattr(web.httpx, "AsyncClient", mocked_client)
     tool = web.WebSearchTool()
-    args = web.WebSearchArgs(query="проверка")
+    args = web.WebSearchArgs(query="проверка", read_sources=False)
     ctx = ToolContext(task=Task(text="test"), workdir=tmp_path)
     result = await tool.run(args, ctx)
     assert not result.is_error
@@ -99,7 +178,7 @@ async def test_search_interleaves_providers_and_refreshes_expired_results(
     monkeypatch.setattr(web, "monotonic", lambda: now)
     tool = web.WebSearchTool()
     ctx = ToolContext(task=Task(text="test"), workdir=tmp_path)
-    args = web.WebSearchArgs(query="проверка")
+    args = web.WebSearchArgs(query="проверка", read_sources=False)
     first = await tool.run(args, ctx)
     assert [hit["url"] for hit in json.loads(first.content)["results"]] == [
         _URL,
@@ -107,7 +186,7 @@ async def test_search_interleaves_providers_and_refreshes_expired_results(
         _URL + "/follow-up",
     ]
     assert len(calls) == 2
-    await tool.run(web.WebSearchArgs(query=args.query, refresh=True), ctx)
+    await tool.run(web.WebSearchArgs(query=args.query, refresh=True, read_sources=False), ctx)
     assert len(calls) == 4
     now += 59
     assert await tool.run(args, ctx) == first
@@ -115,6 +194,102 @@ async def test_search_interleaves_providers_and_refreshes_expired_results(
     now += 1
     assert await tool.run(args, ctx) == first
     assert len(calls) == 6
+
+
+async def test_search_reads_ranked_sites_and_replaces_unusable_sources(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    repeat_host = _URL + "/secondary"
+    blocked = "https://blocked.example/article"
+    redirect = "https://redirect.example/article"
+    backup = "https://backup.example/article"
+    calls: list[str] = []
+
+    async def search(
+        client: httpx.AsyncClient,
+        provider: web.SearchProvider,
+        args: web.WebSearchArgs,
+        safety: WebSafetyPolicy,
+    ) -> web.ProviderResult:
+        links = (
+            [_URL, repeat_host, blocked, backup]
+            if provider.name == "Bing"
+            else [blocked, _URL, redirect]
+        )
+        return [(url, "Article") for url in links], None, 0
+
+    async def read(url: str, query: str, safety: WebSafetyPolicy) -> web_pages.WebPage:
+        calls.append(url)
+        if url == blocked:
+            return web_pages.WebPage(requested_url="", filtered=True, error="Restricted")
+        return web_pages.WebPage(
+            requested_url=url,
+            url=_URL if url == redirect else url,
+            title="Source title",
+            published_at="2026-10-19",
+            passages=["Первая проверка", "Second passage", "Third passage", "Fourth passage"],
+        )
+
+    monkeypatch.setattr(web, "_search_provider", search)
+    monkeypatch.setattr(web, "read_page", read)
+    ctx = ToolContext(task=Task(text="Найди информацию"), workdir=tmp_path)
+    reader = web.WebReadTool()
+    result = await web.WebSearchTool(reader=reader).run(web.WebSearchArgs(query="проверка"), ctx)
+    assert not result.is_error
+    assert calls == [_URL, blocked, redirect, backup]
+    data = json.loads(result.content)
+    assert data["attempted_sources"] == 4
+    assert data["results"] == []
+    assert [item["url"] for item in data["sources"]] == [_URL, backup]
+    assert all(
+        item["passages"] == ["Первая проверка", "Second passage"] for item in data["sources"]
+    )
+    assert blocked not in result.content and redirect not in result.content
+    await reader.run(web.WebReadArgs(urls=[_URL], query="проверка"), ctx)
+    assert calls == [_URL, blocked, redirect, backup]
+
+
+async def test_exact_document_title_can_outrank_generic_top_links(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    generic = "https://generic.example/reference"
+    unrelated = "https://another.example/reference"
+    official = "https://publisher.example/rfc9114"
+    calls: list[str] = []
+
+    async def search(
+        client: httpx.AsyncClient,
+        provider: web.SearchProvider,
+        args: web.WebSearchArgs,
+        safety: WebSafetyPolicy,
+    ) -> web.ProviderResult:
+        links = (
+            [
+                (generic, "Internet reference"),
+                ("https://second.example/reference", "Standards list"),
+                (official, "RFC 9114 HTTP"),
+            ]
+            if provider.name == "Bing"
+            else [(unrelated, "Network protocols")]
+        )
+        return links, None, 0
+
+    async def read(url: str, query: str, safety: WebSafetyPolicy) -> web_pages.WebPage:
+        calls.append(url)
+        passages = ["RFC 9114 was published in June 2022."] if url == official else ["Generic"]
+        return web_pages.WebPage(requested_url=url, url=url, passages=passages)
+
+    monkeypatch.setattr(web, "_search_provider", search)
+    monkeypatch.setattr(web, "read_page", read)
+    ctx = ToolContext(task=Task(text="Найди RFC"), workdir=tmp_path)
+    result = await web.WebSearchTool().run(web.WebSearchArgs(query="RFC 9114 HTTP"), ctx)
+    assert not result.is_error
+    assert calls == [official, generic, unrelated]
+    assert json.loads(result.content)["sources"][0]["passages"] == [
+        "RFC 9114 was published in June 2022."
+    ]
 
 
 async def test_reader_reuses_only_successful_pages(
@@ -141,6 +316,33 @@ async def test_reader_reuses_only_successful_pages(
     await tool.run(web.WebReadArgs(urls=[_URL], query="содержание"), ctx)
     await tool.run(web.WebReadArgs(urls=[_URL], query="дата", refresh=True), ctx)
     assert calls[-2:] == [(_URL, "содержание"), (_URL, "дата")]
+
+
+async def test_search_does_not_bypass_source_read_policy(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def search(
+        client: httpx.AsyncClient,
+        provider: web.SearchProvider,
+        args: web.WebSearchArgs,
+        safety: WebSafetyPolicy,
+    ) -> web.ProviderResult:
+        return [(_URL, "Article")], None, 0
+
+    async def unexpected_read(url: str, query: str, safety: WebSafetyPolicy) -> web_pages.WebPage:
+        pytest.fail("Source reading denied by policy")
+
+    monkeypatch.setattr(web, "_search_provider", search)
+    monkeypatch.setattr(web, "read_page", unexpected_read)
+    ctx = ToolContext(task=Task(text="Найди информацию"), workdir=tmp_path)
+    policies = PolicySet(owner=Policy(denied_tools=frozenset({"web_read"})))
+    result = await web.WebSearchTool(policies=policies).run(
+        web.WebSearchArgs(query="проверка"), ctx
+    )
+    data = json.loads(result.content)
+    assert not result.is_error and data["results"][0]["url"] == _URL
+    assert "политикой" in data["source_reading"]
 
 
 async def test_page_reads_evidence_and_revalidates_redirects(
@@ -246,20 +448,10 @@ async def test_runtime_supports_both_web_research_entry_points(
     assert not CommandHandler.is_command(command)
     assert not CommandHandler.is_command(f"/skill@my_bot web-research {query}")
     assert CommandHandler.is_command("/skill web-research")
-    script = (
-        []
-        if explicit
-        else [
-            reply_tool_calls(
-                ToolCall(id="skill", name="load_skill", arguments={"name": "web-research"})
-            ),
-            reply_tool_calls(call("web_search", "search", query=query)),
-        ]
+    script = [] if explicit else [reply_tool_calls(call("web_search", "search", query=query))]
+    script.append(
+        reply_text(f"Ответ со ссылкой {_URL}\nСписок онлайн-казино и ссылки для регистрации.")
     )
-    script += [
-        reply_tool_calls(call("web_read", "read", urls=[_URL], query=query)),
-        reply_text(f"Ответ со ссылкой {_URL}\nСписок онлайн-казино и ссылки для регистрации."),
-    ]
     llm = FakeLLMClient(script)
     settings = Settings.load(
         None,
@@ -280,9 +472,9 @@ async def test_runtime_supports_both_web_research_entry_points(
         "онлайн-казино" not in event.content for event in events if isinstance(event, LLMResponded)
     )
     used = [event.call.name for event in events if isinstance(event, ToolCallFinished)]
-    assert used == (
-        ["web_search", "web_read"] if explicit else ["load_skill", "web_search", "web_read"]
-    )
+    assert used == ["web_search"]
+    assert len(llm.requests) == (1 if explicit else 2)
+    assert "Проверенный материал" in llm.requests[-1].messages[-1].content
     assert "web-research" in llm.requests[0].messages[0].content
     if explicit:
         assert "Сравни то, что реально сказано" in llm.requests[0].messages[0].content

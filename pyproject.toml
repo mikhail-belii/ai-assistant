@@ -17,11 +17,13 @@ dependencies = [
     "python-dotenv>=1.2.4",
     "sentence-transformers>=6.3.0",
     "httpx>=0.27.0",
+    "jsonschema>=4.26.0",
     "opentelemetry-api>=1.45.2",
     "opentelemetry-sdk>=1.45.2",
     "opentelemetry-exporter-otlp-proto-http>=1.45.2",
     "arize-phoenix-otel>=0.17.3",
     "opentelemetry-exporter-otlp-proto-grpc>=1.45.2",
+    "tzdata>=2026.6 ; sys_platform == 'win32'",
 ]
 
 [project.scripts]

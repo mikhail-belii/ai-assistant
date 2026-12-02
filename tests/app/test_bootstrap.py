@@ -123,6 +123,16 @@ async def test_embedding_api_key_is_read_from_env_file(
 ) -> None:
     env = tmp_path / ".env"
     env.write_text("LITELLM_API_KEY=sk-gateway\n", encoding="utf-8")
+    # Файлы конфигурации резолвятся от models.toml: без него embeddings.toml
+    # ищется в каталоге пользователя, а не в workdir.
+    (tmp_path / "models.toml").write_text(
+        'default = "local"\n\n'
+        "[models.local]\n"
+        'base_url = "http://localhost:4000/v1"\n'
+        'model = "qwen3:14b"\n'
+        'api_key_env = "LITELLM_API_KEY"\n',
+        encoding="utf-8",
+    )
     (tmp_path / "embeddings.toml").write_text(
         'default = "gateway"\n\n'
         "[embedders.gateway]\n"

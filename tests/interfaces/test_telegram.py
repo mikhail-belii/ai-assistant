@@ -3,16 +3,120 @@ from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 from aiogram import Bot
+from aiogram.exceptions import TelegramNetworkError
+from aiogram.methods import GetMe
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+from pytest import mark
 
 from assistant.app import Plugins, build_runtime
 from assistant.config import Settings
-from assistant.core.contracts import Task
+from assistant.core.contracts import RiskLevel, RunFinished, Task
 from assistant.core.tools import StaticToolProvider
 from assistant.interfaces.cli import CLI_SESSION_ID
 from assistant.interfaces.commands import ChatState
 from assistant.interfaces.telegram import TelegramInterface
+from assistant.liquipedia import LiquipediaClient
 from assistant.testing import DangerousEchoTool, FakeLLMClient, call, reply_text, reply_tool_calls
+
+
+async def test_cli_task_completes_while_telegram_connects_and_after_failure(tmp_path: Path) -> None:
+    connecting = asyncio.Event()
+    fail_connection = asyncio.Event()
+
+    async def unavailable() -> None:
+        connecting.set()
+        await fail_connection.wait()
+        raise TelegramNetworkError(method=GetMe(), message="offline")
+
+    bot = Mock(spec=Bot, me=AsyncMock(side_effect=unavailable))
+    telegram = TelegramInterface(bot, owner_id=42, console_approval=Mock())
+    runtime = await build_runtime(
+        Settings.load(None, workdir=tmp_path, memory_enabled=False),
+        Plugins(llm=FakeLLMClient([reply_text("first"), reply_text("second")])),
+    )
+    async with asyncio.timeout(5), runtime, telegram.polling(runtime, CLI_SESSION_ID):
+        await connecting.wait()
+        first = await runtime.submit(Task(text="hello", session_id=CLI_SESSION_ID))
+        result = await first.result()
+        assert isinstance(result, RunFinished) and result.answer == "first"
+        fail_connection.set()
+        await asyncio.sleep(0)
+        second = await runtime.submit(Task(text="continue", session_id=CLI_SESSION_ID))
+        result = await second.result()
+        assert isinstance(result, RunFinished) and result.answer == "second"
+
+
+async def test_dota2_tournament_in_cli_and_schedule_followup_in_telegram(tmp_path: Path) -> None:
+    title = "ESL One/Bangkok/2024"
+    source_url = "https://liquipedia.net/dota2/ESL_One/Bangkok/2024"
+    source = {
+        "page_url": source_url,
+        "fetched_at": "2026-12-01T10:00:00Z",
+        "is_stale": False,
+    }
+    data = [
+        {"candidates": [{"canonical_title": title, "entity_type": "tournament"}]},
+        {"canonical_title": title, "prize_pool": "$1,000,000"},
+        {"matches": [{"start_time": "2024-12-15T10:00:00Z", "status": "finished"}]},
+    ]
+    client = Mock(spec=LiquipediaClient)
+    client.call = AsyncMock(
+        side_effect=[
+            {
+                "ok": True,
+                "data": item,
+                "source": source,
+                "warnings": [],
+                "coverage": {},
+                "error": None,
+            }
+            for item in data
+        ]
+    )
+    client.close = AsyncMock()
+    llm = FakeLLMClient(
+        [
+            reply_tool_calls(
+                call("search_dota2_entities", query="ESL One Bangkok 2024", types=["tournament"])
+            ),
+            reply_tool_calls(call("get_dota2_tournament", canonical_title=title)),
+            reply_text("Призовой фонд ESL One Bangkok — $1 000 000."),
+            reply_tool_calls(
+                call(
+                    "list_dota2_matches",
+                    scope_type="tournament",
+                    canonical_title=title,
+                    status=None,
+                )
+            ),
+            reply_text("Матч начался в 17:00 по Томску."),
+        ]
+    )
+    runtime = await build_runtime(
+        Settings.load(None, workdir=tmp_path, memory_enabled=False),
+        Plugins(llm=llm, liquipedia=client),
+    )
+    bot = Mock(spec=Bot, send_message=AsyncMock())
+    telegram = TelegramInterface(bot, owner_id=42, console_approval=Mock())
+    question = "Расскажи о турнире Dota 2 ESL One Bangkok 2024"
+    async with runtime:
+        handle = await runtime.submit(Task(text=question, session_id=CLI_SESSION_ID))
+        await handle.result()
+        handler = telegram._message_handler(  # pyright: ignore[reportPrivateUsage]
+            runtime, ChatState(session_id=CLI_SESSION_ID)
+        )
+        incoming = Mock(spec=Message, chat=Mock(id=42), text="А когда был матч этого турнира?")
+        await handler(incoming)
+
+    client.close.assert_awaited_once()
+    assert [entry.args[0] for entry in client.call.await_args_list] == [
+        "search_dota2_entities",
+        "get_dota2_tournament",
+        "list_dota2_matches",
+    ]
+    assert any(question in message.content for message in llm.requests[3].messages)
+    assert any(source_url in message.content for message in llm.requests[4].messages)
+    bot.send_message.assert_any_await(42, "Матч начался в 17:00 по Томску.")
 
 
 async def test_telegram_denial_and_history_shared_with_cli(tmp_path: Path) -> None:
@@ -73,3 +177,59 @@ async def test_telegram_denial_and_history_shared_with_cli(tmp_path: Path) -> No
     bot.send_message.assert_any_await(42, "Действие отклонено")
     callback.answer.assert_awaited_once_with("Отклонено.")
     console.request.assert_not_called()
+
+
+@mark.parametrize("long_command", [False, True])
+async def test_telegram_approval_shows_reason_command_and_owner_buttons(long_command: bool) -> None:
+    bot = Mock(spec=Bot)
+    console = Mock()
+    telegram = TelegramInterface(bot, owner_id=42, console_approval=console)
+    task = Task(text="Извлеки текст из страницы")
+    telegram._chats[task.id] = 42  # pyright: ignore[reportPrivateUsage]
+    command = """python -c "print('ok\\n')" """
+    if long_command:
+        command += "x" * 2100
+    command += "\x1b[2J"
+    sent: list[str] = []
+    message = Mock(spec=Message)
+    message.edit_reply_markup = AsyncMock()
+
+    async def send(chat_id: int, text: str, **kwargs: object) -> Message:
+        assert chat_id == 42
+        sent.append(text)
+        keyboard = kwargs.get("reply_markup")
+        if isinstance(keyboard, InlineKeyboardMarkup):
+            buttons = keyboard.inline_keyboard[0]
+            assert [button.text for button in buttons] == ["Разрешить", "Отклонить"]
+            callback = Mock(spec=CallbackQuery)
+            callback.data = buttons[0].callback_data
+            callback.message = Mock(chat=Mock(id=42))
+            callback.answer = AsyncMock()
+            callback.from_user = Mock(id=99)
+            await telegram._confirm(callback)  # pyright: ignore[reportPrivateUsage]
+            callback.answer.assert_awaited_once_with("Запрос недоступен.")
+            callback.from_user = Mock(id=42)
+            await telegram._confirm(callback)  # pyright: ignore[reportPrivateUsage]
+            callback.answer.assert_awaited_with("Разрешено.")
+        return message
+
+    bot.send_message = AsyncMock(side_effect=send)
+    decision = await telegram.request(
+        task,
+        call(
+            "run_command",
+            command=command,
+            timeout_s=60,
+            reason="Прочитать kp.html и сохранить чистый текст в kp.txt",
+        ),
+        RiskLevel.DANGEROUS,
+    )
+    assert decision.approved
+    assert len(sent) == (3 if long_command else 1)
+    details = "".join(sent)
+    assert "Прочитать kp.html и сохранить чистый текст в kp.txt" in details
+    assert "Риск — высокий" in details and "Лимит времени — 60 с" in details
+    assert command.replace("\x1b", r"\x1b") in details
+    assert "\x1b" not in details and '"command":' not in details
+    assert "Разрешить это действие?" in sent[-1]
+    message.edit_reply_markup.assert_awaited_once_with(reply_markup=None)

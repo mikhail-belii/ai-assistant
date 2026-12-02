@@ -20,6 +20,7 @@ class TaskContext:
     model_profile: str | None = None
     provider: str | None = None
     step: int | None = None
+    private: bool = False
 
 
 _context: ContextVar[TaskContext | None] = ContextVar("assistant_task_context", default=None)
@@ -55,6 +56,7 @@ def bind_task_context(
     model: str | None = None,
     model_profile: str | None = None,
     provider: str | None = None,
+    private: bool = False,
 ) -> Generator[TaskContext]:
     """Привязывает идентификаторы задачи ко всем логам внутри блока."""
     context = TaskContext(
@@ -65,6 +67,7 @@ def bind_task_context(
         model=model,
         model_profile=model_profile,
         provider=provider,
+        private=private,
     )
     token = _context.set(context)
     try:

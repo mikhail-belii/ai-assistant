@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,6 +17,10 @@ from assistant.core.contracts import MemoryItem
 from assistant.memory.embedder import Embedder
 
 logger = logging.getLogger(__name__)
+
+# Если сервис embeddings недоступен, не долбим его на каждое сообщение:
+# пропускаем попытки на это время и предупреждаем в лог один раз.
+_EMBEDDING_COOLDOWN_S = 60.0
 
 
 def select_recall_items(
@@ -63,6 +68,8 @@ class ChromaMemoryStore:
         self._recall_threshold = recall_threshold
         self._collection_name = collection_name
         self._embedding_signature = embedder.signature
+        self._embedding_retry_at = 0.0
+        self._embedding_down_warned = False
 
         data_dir.mkdir(parents=True, exist_ok=True)
         chroma_path = str(data_dir / "chroma_memory")
@@ -290,19 +297,35 @@ class ChromaMemoryStore:
                 span.set_attribute("assistant.memory.top_score", items[0].score)
             return items
 
+    def _embedding_available(self) -> bool:
+        return time.monotonic() >= self._embedding_retry_at
+
+    def _mark_embedding_down(self, exc: Exception) -> None:
+        self._embedding_retry_at = time.monotonic() + _EMBEDDING_COOLDOWN_S
+        if self._embedding_down_warned:
+            return
+        self._embedding_down_warned = True
+        logger.warning(
+            "Память: embeddings недоступны (%s); использую поиск по словам. "
+            "Проверьте сервис из embeddings.toml.",
+            type(exc).__name__,
+        )
+
     async def _recall_impl(self, query: str, limit: int = 10) -> list[MemoryItem]:
+        if not self._embedding_available():
+            return await self._word_recall(query, limit)
         try:
             await self._ensure_index()
-        except Exception:
-            logger.exception(
-                "Не удалось переиндексировать память под текущую модель, использую word-recall"
-            )
+        except Exception as exc:
+            self._mark_embedding_down(exc)
             return await self._word_recall(query, limit)
         try:
             vec = await self._embedder.embed_query(query)
-        except Exception:
-            logger.exception("Не удалось получить embedding для query, использую word-recall")
+        except Exception as exc:
+            self._mark_embedding_down(exc)
             return await self._word_recall(query, limit)
+        self._embedding_down_warned = False
+        self._embedding_retry_at = 0.0
 
         if not vec:
             logger.warning("Embedding пустой для query: '%s', использую word-recall", query[:50])
@@ -319,8 +342,11 @@ class ChromaMemoryStore:
                 n_results=min(limit * 2, self._max_items),
                 include=["documents", "distances", "metadatas"],
             )
-        except Exception:
-            logger.exception("ChromaDB query failed, использую word-recall")
+        except Exception as exc:
+            logger.warning(
+                "Память: ошибка запроса ChromaDB (%s); использую поиск по словам",
+                type(exc).__name__,
+            )
             return await self._word_recall(query, limit)
 
         raw_ids = results.get("ids")
@@ -398,7 +424,10 @@ class ChromaMemoryStore:
         try:
             vectors = await self._embedder.embed_documents([text])
         except Exception as exc:
-            logger.exception("Не удалось получить embedding для memory item")
+            logger.warning(
+                "Память: не удалось получить embedding для записи (%s)",
+                type(exc).__name__,
+            )
             raise RuntimeError(
                 "Не удалось построить embedding для записи памяти; запись не сохранена"
             ) from exc

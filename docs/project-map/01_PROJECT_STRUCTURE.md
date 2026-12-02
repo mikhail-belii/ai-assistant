@@ -7,7 +7,10 @@
 src/assistant/
 ├── __init__.py           # placeholder main() «Hello from assistant!» (не используется)
 ├── __main__.py           # python -m assistant → interfaces.cli:main
-├── config.py             # Settings (pydantic-settings, префикс ASSISTANT_)
+├── config.py             # Settings (pydantic-settings, префикс ASSISTANT_); резолв config_dir/workdir/data_dir
+├── env_file.py           # write_env_values — атомарная запись настроек в пользовательский .env
+├── first_run.py          # ensure_user_config — заполнение config_dir при первом запуске
+├── defaults/             # поставляемые models.toml, embeddings.toml, skills/ (в wheel)
 │
 ├── core/                 # ядро (логика агента, без UI)
 │   ├── __init__.py       # пустой
@@ -59,6 +62,7 @@ src/assistant/
 │   ├── docker_sandbox.py # DockerSandbox — изолированные команды в контейнере
 │   ├── sandbox_settings.py # персистентность выбранного образа песочницы
 │   ├── sessions.py       # SqliteSessionStore, InMemorySessionStore
+│   ├── session_index.py  # SessionIndex — индекс сессий по проектам (sessions_index.json)
 │   └── tracing.py        # JsonlTracer, read_trace, EventBroadcaster
 │
 ├── app/
@@ -68,8 +72,9 @@ src/assistant/
 ├── interfaces/           # UI: консоль и Telegram
 │   ├── __init__.py       # → ChatState, CommandHandler, Prompter, WizardCancelled
 │   ├── cli.py            # консольный клиент (run_cli, console_loop, main)
-│   ├── commands.py       # CommandHandler — команды /help /models /model /show ...
+│   ├── commands.py       # CommandHandler — команды /help /models /model /config /show ...
 │   ├── display.py        # OutputCategory, OutputFilter — категории системных выводов
+│   ├── welcome.py        # приветственный экран: баннер, рамка, цвет, prompt_text
 │   ├── telegram.py       # TelegramInterface — бот, inline-подтверждения
 │   └── telegram_smoke.py # проверочный Telegram-бот
 │
@@ -78,7 +83,7 @@ src/assistant/
 │   ├── filesystem.py     # list_files, read_file + защита путей/секретов
 │   ├── shell.py          # run_command (DANGEROUS)
 │   ├── memory.py         # remember, forget, clear_all
-│   ├── web.py            # web_search, web_read (Bing + Mwmbl, кэш)
+│   ├── web.py            # web_search, web_read, поисковые провайдеры и кэш
 │   ├── web_pages.py      # чтение страниц, HTML-парсер, защита от SSRF
 │   └── web_safety.py     # WebSafetyPolicy — фильтрация веб-контента
 │

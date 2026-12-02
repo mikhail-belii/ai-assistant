@@ -10,7 +10,7 @@ from assistant.config import Settings
 
 
 async def run() -> None:
-    settings = Settings.load()
+    settings = Settings.load(Settings.discover_env_file())
     token = settings.telegram_bot_token
     if token is None or not token.get_secret_value().strip():
         raise SystemExit("Укажи ASSISTANT_TELEGRAM_BOT_TOKEN в файле .env.")

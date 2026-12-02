@@ -28,6 +28,9 @@ flowchart TB
     end
 
     runtime -->|"события"| sinks["EventSink<br/>JsonlTracer, отчёты, бот"]
+    runtime -->|"запуск и остановка"| reminders["ReminderService<br/>расписание в SQLite"]
+    runtime -->|"приватный режим"| calendarContext["Временный контекст календаря"]
+    reminders -->|"уведомление"| owner
     sinks -->|"при включении"| otel["Observability<br/>OTel: спаны, метрики, логи"]
     otel --> collector["OTel Collector"]
     collector --> phoenix["Phoenix (трейсы)"]
@@ -38,6 +41,12 @@ flowchart TB
     memory -->|эмбеддинги| gateway
     gateway --> llm["LLM-провайдеры<br/>Ollama, DeepSeek, ..."]
     tools["Инструменты<br/>tools_builtin + MCP"] -->|ToolProvider| registry
+    tools --> calendar["GoogleCalendar<br/>OAuth-токены и REST-клиент"]
+    owner -->|"локальная команда /calendar"| calendar
+    calendar --> google["Google Calendar API"]
+    tools --> dota2["Инструменты Dota 2"]
+    dota2 -->|MCP stdio| liquipedia["liquipedia-dota2-mcp"]
+    liquipedia --> wiki["Liquipedia MediaWiki API"]
     skills["Скиллы<br/>skills/*/SKILL.md"] -->|SkillCatalog| context
     memory["Память<br/>ChromaMemoryStore"] -->|MemoryStore| context
 ```
@@ -79,7 +88,11 @@ sequenceDiagram
         end
         AG-->>SK: события (run_started, llm_responded, tool_call_*, ...)
     end
-    RT->>RT: sessions.append(new_messages)
+    alt обычная задача
+        RT->>RT: sessions.append(new_messages)
+    else приватный календарь
+        RT->>RT: сохранить временный контекст профиля модели
+    end
     RT-->>UI: RunFinished/RunFailed
 ```
 
@@ -103,14 +116,13 @@ flowchart LR
 flowchart LR
     Q["web_search(query)"] --> S{"WebSafetyPolicy<br/>permits_query"}
     S -- нет --> X["BLOCKED_QUERY"]
-    S -- да --> P1["Bing RSS"] & P2["Mwmbl API"]
-    P1 --> D["дедупликация, фильтр URL/текста"]
-    P2 --> D
-    D --> R["JSON: providers, results, hidden_results"]
-    R --> W["web_read(urls)"]
+    S -- да --> P["Настроенные Brave / Tavily<br/>резерв Bing RSS + Mwmbl"]
+    P --> D["дедупликация, фильтр URL/текста"]
+    D --> R["Ранжирование и выбор ссылок"]
+    R --> W["Чтение страниц<br/>общее с web_read(urls)"]
     W --> SSRF{"публичный адрес?"}
     SSRF --> PG["HTML-парсер → блоки → фрагменты"]
-    PG --> OUT["WebPage(passages)"]
+    PG --> OUT["JSON: providers, sources, results, hidden_results"]
 ```
 
 ## 5. Реестр моделей и хранилища
