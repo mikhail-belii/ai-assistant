@@ -92,8 +92,15 @@ class SessionIndex:
         return next((entry for entry in self._entries if entry.id == session_id), None)
 
     def entries(self, workdir: str) -> list[SessionEntry]:
-        items = [entry for entry in self._entries if entry.workdir == workdir]
-        return sorted(items, key=lambda entry: (entry.updated, entry.id), reverse=True)
+        items = [
+            (position, entry)
+            for position, entry in enumerate(self._entries)
+            if entry.workdir == workdir
+        ]
+        # При совпадении времени (на Windows часы бывают грубее микросекунды)
+        # порядок задаёт вставка: последняя созданная сессия считается новее.
+        items.sort(key=lambda item: (item[1].updated, item[0]), reverse=True)
+        return [entry for _, entry in items]
 
     def latest(self, workdir: str) -> SessionEntry | None:
         items = self.entries(workdir)
