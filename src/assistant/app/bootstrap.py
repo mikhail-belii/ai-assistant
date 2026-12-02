@@ -33,6 +33,7 @@ from assistant.core.contracts import (
     ToolCall,
     ToolProvider,
 )
+from assistant.core.gateway import GatewayPolicy, GatewayPolicyError
 from assistant.core.models import (
     ClientFactory,
     LimitOverrides,
@@ -130,6 +131,7 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
         from assistant.memory import ChromaMemoryStore
         from assistant.memory.embedder import OpenAICompatibleEmbedder
 
+        gateway = GatewayPolicy(settings.gateway_base_url)
         embedders_file = load_embedders_file(
             settings.resolved_models_file().parent / settings.memory_embedders_file
         )
@@ -143,14 +145,22 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
                     break
 
         if profile is not None:
+            try:
+                gateway.check(profile.base_url, kind=f"Embedding-профиль '{profile.name}'")
+            except GatewayPolicyError as e:
+                raise RuntimeError(str(e)) from e
             api_key = profile.api_key
             if api_key is None and profile.api_key_env:
-                api_key = os.environ.get(profile.api_key_env)
-            # Для локальных моделей (Ollama) ключ может отсутствовать
+                api_key = _environment(settings).get(profile.api_key_env)
+            if api_key is None:
+                raise RuntimeError(
+                    f"Embedding-профиль '{profile.name}' требует ключ шлюза: "
+                    f"задайте {profile.api_key_env or 'api_key'} в окружении или .env"
+                )
             embedder = OpenAICompatibleEmbedder(
                 model=profile.model,
                 base_url=profile.base_url,
-                api_key=api_key or "ollama",
+                api_key=api_key,
                 query_prefix=profile.query_prefix,
                 document_prefix=profile.document_prefix,
             )
@@ -307,6 +317,7 @@ def build_model_registry(settings: Settings, llm: LLMClient | None = None) -> Mo
             keep_recent_steps=settings.context_keep_recent_steps,
         ),
         file_keys=file_keys,
+        gateway=GatewayPolicy(settings.gateway_base_url),
     )
 
 

@@ -1,6 +1,29 @@
 name: assistant-observability
 
 services:
+  litellm:
+    image: ghcr.io/berriai/litellm:main-latest
+    command: ["--config", "/app/config.yaml", "--port", "4000"]
+    environment:
+      - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in .env}
+      - DEEPSEEK_API_KEY=${DEEPSEEK_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      # Трассировка шлюза в тот же Collector; service.name отделяет её от клиента.
+      - OTEL_EXPORTER=otlp_http
+      - OTEL_ENDPOINT=http://otel-collector:4318
+      - OTEL_SERVICE_NAME=litellm-proxy
+      - OTEL_TRACER_NAME=litellm-proxy
+      # Отдельный проект Phoenix: трассы шлюза не смешиваются с assistant.*.
+      - OTEL_RESOURCE_ATTRIBUTES=openinference.project.name=litellm-gateway
+    volumes:
+      - ./litellm_config.yaml:/app/config.yaml:ro
+    ports:
+      - "4000:4000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - otel-collector
+
   phoenix:
     image: arizephoenix/phoenix:latest
     ports:

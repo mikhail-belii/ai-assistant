@@ -8,6 +8,12 @@
   `openai.AsyncOpenAI`).
 - Метод: `POST {base_url}/chat/completions` (через клиент openai), с `tools`,
   `temperature`, `max_tokens`, `max_retries`, `timeout`.
+- Адрес по умолчанию: `http://localhost:4000/v1` — LiteLLM Proxy. Поле `model`
+  профиля — имя алиаса из `litellm_config.yaml`; ключ — `LITELLM_API_KEY`.
+- В теле запроса передаётся `extra_body.metadata`: `task_id`, `session_id`,
+  `source`, `interface`, `model_profile`, `call_purpose`, `step` (из
+  `observability/context.py::gateway_metadata`). Прямые адреса провайдеров
+  отклоняются `GatewayPolicy` при `resolve`/`check`/`add`.
 - Вход: список сообщений (system/user/assistant/tool) + список `ToolSpec`.
 - Выход: `LLMResponse(message, usage, model, reasoning)`.
 - Профили моделей: `models.toml` (файловые) + SQLite (пользовательские). Ключи
@@ -17,11 +23,24 @@
 
 ### Embedding API (OpenAI-совместимый)
 
-- Реализация: `memory/embedder.py::OpenAICompatibleEmbedder` (httpx, прямой запрос).
+- Реализация: `memory/embedder.py::OpenAICompatibleEmbedder` (httpx, запрос к шлюзу).
 - Метод: `POST {base_url}/v1/embeddings`, заголовок `Authorization: Bearer <key>`,
-  тело `{"model", "input": [texts]}`.
-- Профили: `embeddings.toml` (`default = "bge_m3"`). Префиксы query/document для
-  моделей вроде `nomic-embed-text`.
+  тело `{"model", "input": [texts], "metadata": {...}}`.
+- Профили: `embeddings.toml` (`default = "bge_m3"`), `base_url` — корень шлюза
+  `http://localhost:4000`, `model` — алиас из `litellm_config.yaml`. Префиксы
+  query/document для моделей вроде `nomic-embed-text`. При старте адрес проверяется
+  той же `GatewayPolicy`.
+
+### Метрики и трассы шлюза
+
+- `GET http://localhost:4000/metrics` — Prometheus-метрики LiteLLM (`litellm_*`).
+  Включаются callback `prometheus`; внутренний scrape идёт из `prometheus.yml`
+  job `litellm`, без авторизации внутри Docker-сети
+  (`require_auth_for_metrics_endpoint: false`).
+- OTLP-спаны шлюза уходят в `otel-collector:4318` (callback `otel`) с
+  `service.name=litellm-proxy` и `openinference.project.name=litellm-gateway`,
+  поэтому в Phoenix они лежат отдельно от клиентского проекта `ai-assistant`.
+- Клиентские метрики `assistant_*` приходят через Collector (job `assistant`).
 
 ### Веб-поиск
 

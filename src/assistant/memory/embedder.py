@@ -13,7 +13,7 @@ from assistant.observability.attributes import (
     provider_from_base_url,
     usage_attributes,
 )
-from assistant.observability.context import current_context
+from assistant.observability.context import current_context, gateway_metadata
 from assistant.observability.metrics import record_usage
 
 logger = logging.getLogger(__name__)
@@ -124,11 +124,15 @@ class OpenAICompatibleEmbedder(Embedder):
         )
         with tracer.start_as_current_span("assistant.embedding", attributes=attrs) as span:
             url = self._base_url + "/v1/embeddings"
+            request_payload: dict[str, object] = {"model": self._model, "input": list(texts)}
+            metadata = gateway_metadata()
+            if metadata:
+                request_payload["metadata"] = metadata
             async with httpx.AsyncClient(timeout=self._timeout) as client:
                 resp = await client.post(
                     url,
                     headers={"Authorization": f"Bearer {self._api_key}"},
-                    json={"model": self._model, "input": list(texts)},
+                    json=request_payload,
                 )
                 resp.raise_for_status()
                 payload: object = resp.json()

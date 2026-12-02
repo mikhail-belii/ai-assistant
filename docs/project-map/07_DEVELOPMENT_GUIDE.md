@@ -17,7 +17,8 @@ uv sync
 3. Для памяти — Ollama с эмбеддингами: `ollama pull bge-m3` (для России — импорт
    GGUF с Hugging Face, см. README).
 4. Для локальной LLM — Ollama с `OLLAMA_CONTEXT_LENGTH` из `models.toml`.
-5. Запуск: `uv run assistant` (в обычном терминале, не во встроенной консоли
+5. Запустить шлюз: `docker compose up -d litellm` (`LITELLM_MASTER_KEY` из `.env`).
+6. Запуск: `uv run assistant` (в обычном терминале, не во встроенной консоли
    PyCharm — там ввод ключа при `/add_provider` виден на экране).
 
 ## Команды разработчика
@@ -74,9 +75,15 @@ uv run ruff format .   # форматирование
 
 ## Как добавить модель
 
+- Алиас шлюза: добавить `model_name` и `litellm_params` в `litellm_config.yaml`,
+  затем профиль в `models.toml` с `base_url` шлюза и `model` = имя алиаса.
 - Файловый профиль: добавить `[models.<имя>]` в `models.toml`.
 - Пользовательская модель: команда `/add_provider` (интерактивный мастер с
-  проверкой tool calling). Хранится в `.assistant/models.db`, ключи шифруются.
+  проверкой tool calling). Мастер запрашивает только имя профиля и алиас шлюза;
+  адрес и ключ берутся от шлюза. Профиль хранится в `.assistant/models.db`.
+  Прямой адрес провайдера отклоняется.
+- Бюджет в USD задаётся виртуальным ключом LiteLLM (`POST /key/generate` с
+  `max_budget`), затем ключ записывается в `LITELLM_API_KEY`.
 
 ## Песочница (Docker)
 

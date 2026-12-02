@@ -18,12 +18,18 @@ class Settings(BaseSettings):
     )
 
     llm_base_url: str = Field(
-        default="http://localhost:11434/v1",
+        default="http://localhost:4000/v1",
         validation_alias=AliasChoices("ASSISTANT_LLM_BASE_URL", "OPENAI_BASE_URL", "llm_base_url"),
+    )
+    gateway_base_url: str = Field(
+        default="http://localhost:4000/v1",
+        validation_alias=AliasChoices("ASSISTANT_GATEWAY_BASE_URL", "gateway_base_url"),
     )
     llm_api_key: SecretStr = Field(
         default=SecretStr("ollama"),
-        validation_alias=AliasChoices("ASSISTANT_LLM_API_KEY", "OPENAI_API_KEY", "llm_api_key"),
+        validation_alias=AliasChoices(
+            "ASSISTANT_LLM_API_KEY", "OPENAI_API_KEY", "LITELLM_API_KEY", "llm_api_key"
+        ),
     )
     llm_model: str = Field(
         default="qwen3:14b",

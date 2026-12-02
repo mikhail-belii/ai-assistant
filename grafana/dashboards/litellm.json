@@ -1,0 +1,220 @@
+{
+  "uid": "litellm-gateway",
+  "title": "AI Assistant — шлюз LiteLLM",
+  "description": "Только метрики шлюза (litellm_*): запросы, провайдеры, токены, задержки и стоимость. Клиентские метрики assistant_* — в дашборде «AI Assistant — токены и задачи».",
+  "tags": ["assistant", "litellm", "gateway", "prometheus"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "refresh": "30s",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "annotations": {
+    "list": []
+  },
+  "templating": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Запросы к шлюзу по модели и маршруту",
+      "description": "Счётчик litellm_proxy_total_requests_metric_total. Показывает, сколько запросов реально прошло через шлюз, с разбивкой по алиасу и OpenAI-совместимому маршруту.",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "short" },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"] },
+        "tooltip": { "mode": "multi" }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (requested_model, route) (increase(litellm_proxy_total_requests_metric_total[$__rate_interval]))",
+          "legendFormat": "{{requested_model}} / {{route}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Запросы по провайдерам",
+      "description": "Какие реальные провайдеры задействовал шлюз. Клиент видит только алиас, поэтому распределение по провайдерам известно только LiteLLM.",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "short" },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"] },
+        "tooltip": { "mode": "multi" }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (api_provider) (increase(litellm_proxy_total_requests_metric_total[$__rate_interval]))",
+          "legendFormat": "{{api_provider}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Токены шлюза по модели и типу",
+      "description": "Токены по данным LiteLLM: вход, выход и reasoning. Это авторитетный расход на стороне шлюза; локальные assistant_llm_tokens_total — клиентский учёт.",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "short" },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"] },
+        "tooltip": { "mode": "multi" }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (requested_model) (increase(litellm_input_tokens_metric_total[$__rate_interval]))",
+          "legendFormat": "input / {{requested_model}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (requested_model) (increase(litellm_output_tokens_metric_total[$__rate_interval]))",
+          "legendFormat": "output / {{requested_model}}"
+        },
+        {
+          "refId": "C",
+          "expr": "sum by (requested_model) (increase(litellm_output_reasoning_tokens_metric_total[$__rate_interval]))",
+          "legendFormat": "reasoning / {{requested_model}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Стоимость по модели (USD)",
+      "description": "litellm_spend_metric_total — расчёт LiteLLM по прайсу провайдера. Для локальных моделей может быть 0.",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "currencyUSD", "decimals": 6 },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"] },
+        "tooltip": { "mode": "multi" }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (requested_model) (increase(litellm_spend_metric_total[$__rate_interval]))",
+          "legendFormat": "{{requested_model}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Задержка LLM API: p95 по модели",
+      "description": "Гистограмма litellm_llm_api_latency_metric: время обращения шлюза к провайдеру, без накладных расходов самого прокси.",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "s" },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"] },
+        "tooltip": { "mode": "multi" }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, requested_model) (rate(litellm_llm_api_latency_metric_bucket[$__rate_interval])))",
+          "legendFormat": "{{requested_model}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Полная задержка запроса: p95 по модели",
+      "description": "Гистограмма litellm_request_total_latency_metric: от входа в прокси до ответа клиенту.",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "s" },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"] },
+        "tooltip": { "mode": "multi" }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le, requested_model) (rate(litellm_request_total_latency_metric_bucket[$__rate_interval])))",
+          "legendFormat": "{{requested_model}}"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Ошибки шлюза по модели и статусу",
+      "description": "Не-200 ответы LiteLLM. Если серия пуста — ошибок не было. Дополнительно можно смотреть litellm_proxy_failed_requests_metric_total, когда она появляется.",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "short" },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"] },
+        "tooltip": { "mode": "multi" }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (requested_model, status_code) (increase(litellm_proxy_total_requests_metric_total{status_code!=\"200\"}[$__rate_interval]))",
+          "legendFormat": "{{requested_model}} / {{status_code}}"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Запросы в полёте и состояние деплойментов",
+      "description": "litellm_in_flight_requests — текущая нагрузка на шлюз. litellm_deployment_state: 0 — деплоймент доступен, ненулевое значение — cooldown/деградация.",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 24 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "fieldConfig": {
+        "defaults": { "unit": "short" },
+        "overrides": []
+      },
+      "options": {
+        "legend": { "displayMode": "table", "placement": "bottom", "calcs": ["lastNotNull"] },
+        "tooltip": { "mode": "multi" }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "litellm_in_flight_requests",
+          "legendFormat": "in flight"
+        },
+        {
+          "refId": "B",
+          "expr": "sum by (litellm_model_name) (litellm_deployment_state)",
+          "legendFormat": "state / {{litellm_model_name}}"
+        }
+      ]
+    }
+  ]
+}

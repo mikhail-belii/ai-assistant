@@ -7,9 +7,11 @@ import pytest
 from assistant.app import Plugins, build_runtime
 from assistant.config import Settings
 from assistant.core.contracts import GenerationSettings, LLMClient, LLMResponse, Message, ToolSpec
+from assistant.core.gateway import GatewayPolicy
 from assistant.core.models import (
     ModelProfile,
     ModelRegistry,
+    ModelRegistryError,
     SecretBox,
     SqliteProfileStore,
     generate_secret_key,
@@ -66,11 +68,29 @@ async def make(
     secrets = SecretBox(generate_secret_key()) if with_master_key else None
     llm = ToolCallingLLM(can_call_tools)
     registry = ModelRegistry(
-        [file_profile("local")],
+        [ModelProfile(name="local", base_url="http://localhost:4000/v1", model="qwen3:14b")],
         file_default="local",
         store=SqliteProfileStore(tmp_path / "models.db", secrets),
         client_factory=lambda profile, key: llm,
-        environ={},
+        environ={"LITELLM_API_KEY": "sk-gateway"},
+        gateway=GatewayPolicy("http://localhost:4000/v1"),
+    )
+    runtime = await build_runtime(
+        Settings.load(None, workdir=tmp_path),
+        Plugins(models=registry, session_store=InMemorySessionStore()),
+    )
+    return runtime, CommandHandler(runtime)
+
+
+async def make_gateway(tmp_path: Path) -> tuple[AgentRuntime, CommandHandler]:
+    llm = ToolCallingLLM()
+    registry = ModelRegistry(
+        [ModelProfile(name="local", base_url="http://localhost:4000/v1", model="qwen3:14b")],
+        file_default="local",
+        store=SqliteProfileStore(tmp_path / "models.db", SecretBox(generate_secret_key())),
+        client_factory=lambda profile, key: llm,
+        environ={"LITELLM_API_KEY": "sk-gateway"},
+        gateway=GatewayPolicy("http://localhost:4000/v1"),
     )
     runtime = await build_runtime(
         Settings.load(None, workdir=tmp_path),
@@ -116,32 +136,55 @@ async def test_help_and_unknown_command(tmp_path: Path, state: ChatState) -> Non
 
 async def test_add_provider_happy_path(tmp_path: Path, state: ChatState) -> None:
     runtime, commands = await make(tmp_path)
-    io = ScriptedPrompter(
-        [
-            "deepseek",
-            "https://api.deepseek.com",
-            "deepseek-flash",
-            "sk-secret-123456",
-            "131072",
-            "y",
-        ]
-    )
+    io = ScriptedPrompter(["deepseek", "deepseek-flash", "131072", "y"])
 
     await commands.handle("/add_provider", state, io)
 
     assert "✓ Модель 'deepseek' добавлена" in io.output
     assert state.model == "deepseek"
-    key_question = io.questions[3]
-    assert key_question[1] is True
+    assert not any(secret for _, secret in io.questions)
     info = {i.profile.name: i for i in runtime.models.profiles()}["deepseek"]
+    assert info.profile.base_url == "http://localhost:4000/v1"
+    assert info.profile.model == "deepseek-flash"
+    assert info.profile.api_key_env == "LITELLM_API_KEY"
     assert info.profile.context_window == 131072
-    assert info.masked_key == "sk-…3456"
-    assert "sk-secret-123456" not in io.output
+
+
+async def test_add_provider_in_gateway_mode_uses_alias_and_gateway_key(
+    tmp_path: Path, state: ChatState
+) -> None:
+    runtime, commands = await make_gateway(tmp_path)
+    io = ScriptedPrompter(["deepseek", "deepseek-flash", "131072", "y"])
+
+    await commands.handle("/add_provider", state, io)
+
+    assert "✓ Модель 'deepseek' добавлена" in io.output
+    assert "через шлюз" in io.output
+    assert not any(secret for _, secret in io.questions)
+    assert state.model == "deepseek"
+    info = {i.profile.name: i for i in runtime.models.profiles()}["deepseek"]
+    assert info.profile.base_url == "http://localhost:4000/v1"
+    assert info.profile.model == "deepseek-flash"
+    assert info.profile.api_key_env == "LITELLM_API_KEY"
+    assert info.masked_key == "sk-…eway"
+
+
+async def test_gateway_mode_rejects_direct_provider(tmp_path: Path, state: ChatState) -> None:
+    runtime, _ = await make_gateway(tmp_path)
+
+    with pytest.raises(ModelRegistryError, match="шлюз"):
+        await runtime.models.add(
+            ModelProfile(
+                name="direct", base_url="https://api.deepseek.com", model="deepseek-flash"
+            ),
+            None,
+            validate=False,
+        )
 
 
 async def test_add_provider_reasks_invalid_answers(tmp_path: Path, state: ChatState) -> None:
     _, commands = await make(tmp_path)
-    io = ScriptedPrompter(["Bad Name", "local", "ok-name", "", "m", "", "abc", "", "n"])
+    io = ScriptedPrompter(["Bad Name", "local", "ok-name", "deepseek-flash", "abc", "", "n"])
 
     await commands.handle("/add_provider", state, io)
 
@@ -154,7 +197,7 @@ async def test_add_provider_reasks_invalid_answers(tmp_path: Path, state: ChatSt
 
 async def test_add_provider_rejects_model_without_tools(tmp_path: Path, state: ChatState) -> None:
     runtime, commands = await make(tmp_path, can_call_tools=False)
-    io = ScriptedPrompter(["weak", "", "tiny", "", ""])
+    io = ScriptedPrompter(["weak", "tiny", ""])
 
     await commands.handle("/add_provider", state, io)
 
@@ -162,14 +205,25 @@ async def test_add_provider_rejects_model_without_tools(tmp_path: Path, state: C
     assert "weak" not in runtime.models.names()
 
 
-async def test_add_provider_needs_master_key_for_api_keys(tmp_path: Path, state: ChatState) -> None:
-    runtime, commands = await make(tmp_path, with_master_key=False)
-    io = ScriptedPrompter(["cloud", "https://x.ai", "m", "sk-key"])
+async def test_add_provider_needs_gateway(tmp_path: Path, state: ChatState) -> None:
+    secrets = SecretBox(generate_secret_key())
+    registry = ModelRegistry(
+        [file_profile("local")],
+        file_default="local",
+        store=SqliteProfileStore(tmp_path / "models.db", secrets),
+        client_factory=lambda profile, key: ToolCallingLLM(),
+        environ={},
+    )
+    runtime = await build_runtime(
+        Settings.load(None, workdir=tmp_path),
+        Plugins(models=registry, session_store=InMemorySessionStore()),
+    )
+    commands = CommandHandler(runtime)
+    io = ScriptedPrompter()
 
     await commands.handle("/add_provider", state, io)
 
-    assert "ASSISTANT_SECRET_KEY=" in io.output
-    assert "cloud" not in runtime.models.names()
+    assert "LLM-шлюз не настроен" in io.output
 
 
 async def test_add_provider_can_be_cancelled(tmp_path: Path, state: ChatState) -> None:
@@ -184,7 +238,9 @@ async def test_add_provider_can_be_cancelled(tmp_path: Path, state: ChatState) -
 async def test_models_model_default_remove(tmp_path: Path, state: ChatState) -> None:
     runtime, commands = await make(tmp_path)
     await runtime.models.add(
-        ModelProfile(name="extra", base_url="http://e/v1", model="em"), None, validate=False
+        ModelProfile(name="extra", base_url="http://localhost:4000/v1", model="em"),
+        None,
+        validate=False,
     )
     io = ScriptedPrompter(["y"])
 
@@ -207,7 +263,8 @@ async def test_chat_model_is_used_for_tasks(tmp_path: Path, state: ChatState) ->
 
     runtime, commands = await make(tmp_path)
     await runtime.models.add(
-        ModelProfile(name="other", base_url="http://o/v1", model="other-model"), None
+        ModelProfile(name="other", base_url="http://localhost:4000/v1", model="other-model"),
+        None,
     )
     await commands.handle("/model other", state, ScriptedPrompter())
 

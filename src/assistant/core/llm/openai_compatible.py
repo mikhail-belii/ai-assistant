@@ -31,7 +31,7 @@ from assistant.observability.attributes import (
     usage_attributes,
 )
 from assistant.observability.config import get_config
-from assistant.observability.context import current_call_purpose
+from assistant.observability.context import current_call_purpose, gateway_metadata
 from assistant.observability.redaction import mask_secrets
 
 logger = logging.getLogger(__name__)
@@ -182,6 +182,8 @@ class OpenAICompatibleClient:
             else current
         )
         span.set_attributes(attrs)
+        metadata = gateway_metadata()
+        extra_body = {"metadata": metadata} if metadata else None
         with trace.use_span(span, end_on_exit=owns_span):
             try:
                 completion = await self._client.chat.completions.create(
@@ -190,6 +192,7 @@ class OpenAICompatibleClient:
                     tools=[to_openai_tool(t) for t in tools] if tools else omit,
                     temperature=_or_omit(settings.temperature),
                     max_tokens=_or_omit(settings.max_output_tokens),
+                    extra_body=extra_body,
                 )
                 response = from_openai_completion(completion)
             except APIError as e:

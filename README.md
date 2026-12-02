@@ -19,6 +19,7 @@
 
 - Python 3.12
 - [uv](https://docs.astral.sh/uv/) — менеджер зависимостей (`pip install uv`)
+- Docker — для LLM-шлюза LiteLLM Proxy и стека наблюдаемости
 - [Ollama](https://ollama.com) — для локальных LLM и эмбеддингов
 - модель с поддержкой вызова инструментов (tool calling):
   - локально — например, `qwen3:14b` (`ollama pull qwen3:14b`);
@@ -40,9 +41,21 @@ uv run python -c "from assistant.core.models import generate_secret_key; print(g
 
 ```
 ASSISTANT_SECRET_KEY=<результат команды выше>
+LITELLM_MASTER_KEY=<ключ администратора шлюза>
+LITELLM_API_KEY=<клиентский ключ; на первом запуске можно тот же>
 DEEPSEEK_API_KEY=<ключ, если используете DeepSeek>
+OPENAI_API_KEY=<ключ, если используете OpenAI-эмбеддинги>
 ASSISTANT_DEFAULT_MODEL=<имя модели из models.toml, если не local>
 ```
+
+Запустите LLM-шлюз (Ollama при этом должен работать на хосте):
+
+```bash
+docker compose up -d litellm
+curl http://localhost:4000/health
+```
+
+Ассистент направляет на `http://localhost:4000/v1` **все** вызовы моделей — чат и эмбеддинги. Ключи провайдеров задаются в `litellm_config.yaml` и переменных окружения шлюза, а не в профилях ассистента. Профили с прямыми адресами провайдеров отклоняются.
 
 Для работы долговременной памяти запустите Ollama с моделью эмбеддингов:
 
@@ -181,24 +194,26 @@ ASSISTANT_WEB_HIDDEN_TERMS=[]
 default = "local"
 
 [models.local]
-description = "Локальная Qwen3 14B через Ollama"
-base_url = "http://localhost:11434/v1"
+description = "Локальная Qwen3 14B через шлюз (Ollama)"
+base_url = "http://localhost:4000/v1"
 model = "qwen3:14b"
+api_key_env = "LITELLM_API_KEY"
 context_window = 16384
 max_output_tokens = 4096
 
 [models.deepseek]
-base_url = "https://api.deepseek.com"
+description = "DeepSeek Flash через шлюз"
+base_url = "http://localhost:4000/v1"
 model = "deepseek-flash"
-api_key_env = "DEEPSEEK_API_KEY"
+api_key_env = "LITELLM_API_KEY"
 context_window = 131072
 max_output_tokens = 8192
 ```
 
 | Поле | Обязательное | Описание |
 | --- | --- | --- |
-| `base_url` | да | адрес OpenAI-совместимого API |
-| `model` | да | название модели у провайдера |
+| `base_url` | да | адрес OpenAI-совместимого API шлюза (`http://localhost:4000/v1`) |
+| `model` | да | имя алиаса из `litellm_config.yaml`; шлюз сам решает, к какому провайдеру его направить |
 | `context_window` | нет (8192) | окно контекста в токенах — то, с которым модель реально работает; для Ollama это значение `OLLAMA_CONTEXT_LENGTH` |
 | `max_output_tokens` | нет | лимит длины ответа |
 | `temperature` | нет (0) | температура |
@@ -207,9 +222,42 @@ max_output_tokens = 8192
 
 Окно контекста задаёт лимиты: пересказ истории начинается с половины окна, жёсткий лимит — окно минус запас на ответ. У `deepseek` окно намеренно указано меньше реального (1 млн токенов), чтобы длинные задачи не становились дорогими.
 
-Модели, добавленные командой `/add_provider`, хранятся в `.assistant/models.db`; их ключи зашифрованы мастер-ключом `ASSISTANT_SECRET_KEY`. Если мастер-ключ потерять или поменять, такие модели придётся добавить заново.
+Команда `/add_provider` добавляет **алиас шлюза**: она спрашивает только имя профиля и имя алиаса из `litellm_config.yaml`, адрес и ключ берёт от шлюза. Профили хранятся в `.assistant/models.db`. Прямой адрес провайдера отклоняется.
 
-Если файла `models.toml` нет, используется одна модель из переменных `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `MODEL`.
+Если файла `models.toml` нет, используется одна модель из переменных `OPENAI_BASE_URL`, `LITELLM_API_KEY` (или `OPENAI_API_KEY`), `MODEL`. `OPENAI_BASE_URL` должен указывать на шлюз.
+
+### LLM-шлюз (LiteLLM Proxy)
+
+`litellm_config.yaml` описывает алиасы чат-моделей (`qwen3:14b`, `deepseek-flash`) и эмбеддингов (`bge-m3`, `nomic-embed-text`, `text-embedding-3-small`) и провайдеров за ними. Сервис поднимается командой `docker compose up -d litellm` и слушает порт `4000`. Ассистент видит только адрес шлюза и свой ключ; ключи Ollama/DeepSeek/OpenAI живут в конфигурации шлюза.
+
+Проверить шлюз можно через обычный интерфейс: `uv run assistant`, запрос «привет» и `/usage today` — токены должны учитываться как обычно, а в логах контейнера `litellm` появится запись о запросе. Список доступных алиасов:
+
+```bash
+curl -H "Authorization: Bearer $LITELLM_API_KEY" http://localhost:4000/v1/models
+```
+
+Профиль с прямым адресом провайдера отклоняется при `resolve`, `check` и `/add_provider`; эмбеддинги тоже должны указывать на шлюз. Старые профили из `.assistant/models.db` с прямыми адресами нужно удалить через `/remove_provider` и заново добавить как алиасы. Ключ `LITELLM_API_KEY` читается и из окружения, и из `.env`: профили эмбеддингов используют тот же ключ, что и чат, и без него память не создаётся.
+
+Каждый запрос к шлюзу несёт метаданные `task_id`, `session_id`, `source`, `interface`, `call_purpose` — по ним вызов в логах LiteLLM связывается с задачей ассистента.
+
+Шлюз публикует метрики на `/metrics` (callback `prometheus`) и отправляет
+OTel-спаны в общий Collector (callback `otel`). `prometheus.yml` скрапит его
+отдельным job `litellm`, поэтому в Prometheus и Grafana клиентские
+`assistant_*` и шлюзовые `litellm_*` не смешиваются. В Phoenix трассы шлюза
+лежат в проекте `litellm-gateway`, а клиентские — в `ai-assistant`.
+`callback_settings.otel.message_logging: false` не даёт попасть текстам
+prompt/response в спаны шлюза.
+
+Бюджет в деньгах задаётся виртуальным ключом шлюза:
+
+```bash
+curl -X POST http://localhost:4000/key/generate \
+  -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"key_alias":"assistant","max_budget":5,"budget_duration":"30d"}'
+```
+
+Полученный ключ нужно записать в `LITELLM_API_KEY`. Локальный `/usage` и лимиты задачи (`max_steps`, `max_total_tokens`) остаются вторичным контролем; авторитетом по расходу служит шлюз.
 
 ### Переменные окружения
 
@@ -218,6 +266,10 @@ max_output_tokens = 8192
 | Переменная | По умолчанию | Описание |
 | --- | --- | --- |
 | `ASSISTANT_SECRET_KEY` | — | мастер-ключ шифрования ключей провайдеров |
+| `LITELLM_MASTER_KEY` | — | административный ключ LiteLLM Proxy, обязателен для `docker compose up` |
+| `LITELLM_API_KEY` | — | клиентский ключ ассистента в шлюзе (читается профилями; синонимы — `ASSISTANT_LLM_API_KEY`/`OPENAI_API_KEY`) |
+| `ASSISTANT_LLM_BASE_URL` | `http://localhost:4000/v1` | адрес шлюза для профиля из `.env`, если нет `models.toml` |
+| `ASSISTANT_GATEWAY_BASE_URL` | `http://localhost:4000/v1` | адрес шлюза, с которым сверяются все профили |
 | `ASSISTANT_DEFAULT_MODEL` | из `models.toml` | модель по умолчанию |
 | `ASSISTANT_MODELS_FILE` | `models.toml` | файл профилей моделей |
 | `ASSISTANT_WORKDIR` | `.` | папка, с которой работает агент |
@@ -256,7 +308,7 @@ max_output_tokens = 8192
 | `ASSISTANT_SANDBOX_IMAGE` | `python:3.12-slim` | образ Docker-песочницы (должен содержать инструменты проекта) |
 | `ASSISTANT_SANDBOX_NETWORK` | `none` | сеть контейнера: `none` — изоляция, `bridge` — агент может ставить зависимости |
 
-Стоимость в деньгах не рассчитывается: единственная мера расхода — токены (`input`, `output`, `cached`).
+Локальный учёт считает токены (`input`, `output`, `cached`) и не конвертирует их в деньги. Денежный бюджет задаётся виртуальным ключом LiteLLM Proxy (см. раздел про шлюз).
 
 Файлы `.env` и `.assistant/` в git не попадают.
 
@@ -276,19 +328,33 @@ max_output_tokens = 8192
 
 Бэкенды наблюдаемости запускаются в Docker Compose: Phoenix, OTel Collector, Prometheus и Grafana. Порты и порядок запуска — в разделе [«Учёт токенов: где и как посмотреть»](#учёт-токенов-где-и-как-посмотреть) ниже.
 
-### Учёт токенов: где и как посмотреть
+### Учёт токенов и метрик: клиент и шлюз
 
-Расход измеряется только в токенах: `input`, `output` и отдельно `cached`. Пересчёта в деньги, таблицы цен и бюджетов в USD нет.
+Метрики разделены по источнику:
+
+- **Клиент** (`assistant_*`) — поведение агента: задачи, ошибки, инструменты,
+  подтверждения и токены по назначению (`agent` / `summary` / `embedding`).
+- **Шлюз** (`litellm_*`) — авторитетный расход и состояние провайдеров: запросы,
+  токены, задержки, стоимость и бюджеты. Клиент знает только алиас, поэтому
+  распределение по реальным провайдерам видно только здесь.
 
 | Где смотреть | Что нужно | Что даёт |
 | --- | --- | --- |
-| `/usage [today\|7d]` в CLI или Telegram | ничего, работает всегда | итог по токенам, разбивка по `agent`/`summary`/`embedding`, задачи с наибольшим расходом |
+| `/usage [today\|7d]` в CLI или Telegram | ничего, работает всегда | локальный вторичный учёт токенов по `agent`/`summary`/`embedding` |
 | `.assistant/usage.db` | любой SQLite-клиент | отдельные записи с `task_id`, моделью, источником, интерфейсом |
 | Логи и `.assistant/traces/<task_id>.jsonl` | `ASSISTANT_LOG_FORMAT=json`, `ASSISTANT_LOG_FILE` | события задачи по порядку, `trace_id`, токены, ошибки и решения по подтверждениям |
-| Phoenix UI | `ASSISTANT_TRACING_ENABLED=true` | дерево trace, токены в атрибутах спанов, фильтры по задачам и моделям |
-| Prometheus / Grafana | `docker compose up -d` | счётчики токенов, задач, ошибок и подтверждений во времени |
+| Grafana → **AI Assistant — токены и задачи** | `docker compose up -d` | клиентские `assistant_*`: токены, задачи, ошибки, инструменты, подтверждения |
+| Grafana → **AI Assistant — шлюз LiteLLM** | `docker compose up -d` | `litellm_*`: запросы, провайдеры, токены, задержки, стоимость, ошибки |
+| Phoenix → проект `ai-assistant` | `ASSISTANT_TRACING_ENABLED=true` | клиентские трассы агента: шаги, инструменты, память |
+| Phoenix → проект `litellm-gateway` | `docker compose up -d` | трассы шлюза: auth, router, вызов провайдера, usage и cost |
 
-Панели дашборда строятся по накопительным счётчикам (`*_total`). В легенде используется **Last** (последнее значение), а не **Sum**: `Sum` складывал бы одно и то же накопленное значение за каждую минуту, в которую метрика была в Prometheus, и итог оказывался бы завышен в числе опросов. Сам график при этом показывает значение счётчика в каждый момент корректно. Для приростов за интервал в долгоживущем процессе используйте `increase(assistant_llm_tokens_total[5m])` или `rate(...)`; в коротком CLI-запуске они могут давать `0`, если счётчик был экспортирован только при выходе.
+Клиентские панели строятся по накопительным счётчикам (`assistant_*_total`). В
+легенде используется **Last**, а не **Sum**: `Sum` складывал бы одно и то же
+накопленное значение за каждый опрос и завышал бы итог. Для приростов в
+долгоживущем процессе используйте `increase(assistant_llm_tokens_total[5m])` или
+`rate(...)`; в коротком CLI-запуске они могут давать `0`, если счётчик был
+экспортирован только при выходе. Метрики шлюза — обычные счётчики и гистограммы
+LiteLLM; дашборд шлюза использует `increase()` и `histogram_quantile()`.
 
 ## Песочница
 
@@ -313,7 +379,7 @@ Python — `python`, для Node — `node` и т.д.); в образе по у�
 
 Агент автоматически сохраняет важные факты, ошибки, предпочтения и решения через инструмент `remember`. При каждом запросе релевантные воспоминания извлекаются с помощью векторного поиска:
 
-1. Текст запроса преобразуется в эмбеддинг через OpenAI-совместимый embedding API (по умолчанию — Ollama с мультиязычной моделью `bge-m3`).
+1. Текст запроса преобразуется в эмбеддинг через embedding API шлюза (по умолчанию — алиас `bge-m3`, за ним Ollama с мультиязычной моделью).
 2. ChromaDB ищет наиболее близкие векторы (cosine similarity).
 3. Берём все записи со score не ниже `memory_recall_threshold` (по умолчанию 0.4). Остальные записи игнорируются: если выше порога нет ни одной, список пуст.
 4. В контекст попадает до `memory_recall_limit` записей (по умолчанию 10); score используется только для отбора и в текст для модели не попадает.
@@ -324,7 +390,7 @@ Python — `python`, для Node — `node` и т.д.); в образе по у�
 
 ## Настройка embedding-моделей
 
-Файл `embeddings.toml` содержит профили embedding-моделей. По умолчанию используется `bge_m3` — мультиязычная модель, которая хорошо работает с русским текстом. При смене модели или её префиксов память автоматически переиндексируется: тексты и метаданные сохраняются, векторы пересчитываются.
+Файл `embeddings.toml` содержит профили embedding-моделей. Все они указывают на корень шлюза (`http://localhost:4000`), а поле `model` — на алиас из `litellm_config.yaml`. По умолчанию используется `bge_m3` — мультиязычная модель, которая хорошо работает с русским текстом. При смене модели или её префиксов память автоматически переиндексируется: тексты и метаданные сохраняются, векторы пересчитываются.
 
 ### Установка Ollama и модели эмбеддингов
 
@@ -356,13 +422,13 @@ curl http://localhost:11434/v1/models
 
 ### Переключение на OpenAI embeddings
 
-Если предпочитаете OpenAI, раскомментируйте профиль в `embeddings.toml` и задайте ключ:
+Если предпочитаете OpenAI, задайте ключ в переменных окружения Docker-стека и ассистента:
 
 ```bash
 export OPENAI_API_KEY="sk-..."
 ```
 
-Затем измените `default` в `embeddings.toml`:
+Алиас `text-embedding-3-small` уже описан в `litellm_config.yaml`. Затем измените `default` в `embeddings.toml`:
 
 ```toml
 default = "openai"
@@ -401,7 +467,9 @@ flowchart TB
     collector -->|metrics| prom["Prometheus :9090<br/>PromQL"]
     prom --> grafana["Grafana :3000<br/>дашборд токенов"]
     logs["JSON-логи<br/>task_id + trace_id"] -. "связь по task_id" .-> phoenix
-    models --> llm["LLM-провайдеры<br/>Ollama, DeepSeek, ..."]
+    models --> gateway["LiteLLM Proxy :4000<br/>ключ, токены, маршрутизация"]
+    memory -->|эмбеддинги| gateway
+    gateway --> llm["LLM-провайдеры<br/>Ollama, DeepSeek, ..."]
     tools["Инструменты и MCP"] -->|ToolProvider| registry
     skills["Скиллы<br/>skills/*/SKILL.md"] -->|SkillCatalog| context
     memory["Память"] -->|MemoryStore| context
@@ -480,6 +548,7 @@ uv run ruff format .   # форматирование
 
 - Песочница не изолирует команды по-настоящему: она задаёт рабочую папку, таймаут и требует подтверждения. Полная изоляция — Docker, пока не сделана.
 - Поддерживаются только OpenAI-совместимые провайдеры.
+- Прямые вызовы провайдеров запрещены политикой шлюза. Чтобы использовать нового провайдера, его нужно описать алиасом в `litellm_config.yaml`.
 - Окно контекста модели не определяется автоматически, его нужно указать в профиле.
 - Сводка истории хранится в памяти: после перезапуска длинная история чата пересказывается заново (один дополнительный запрос).
 - Все задачи работают с одной рабочей папкой (`ASSISTANT_WORKDIR`).

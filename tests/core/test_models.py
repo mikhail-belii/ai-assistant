@@ -17,6 +17,7 @@ from assistant.core.contracts import (
     Task,
     ToolSpec,
 )
+from assistant.core.gateway import GatewayPolicy
 from assistant.core.models import (
     LimitOverrides,
     MissingSecretKeyError,
@@ -344,3 +345,42 @@ async def test_unknown_task_model_fails_cleanly(store: SqliteProfileStore) -> No
 def test_agent_requires_model_source() -> None:
     with pytest.raises(ValueError, match="реестр моделей"):
         Agent()
+
+
+def test_gateway_rejects_direct_profile_on_resolve(store: SqliteProfileStore) -> None:
+    registry = ModelRegistry(
+        [profile("direct", base_url="https://api.deepseek.com")],
+        store=store,
+        client_factory=Factory(),
+        environ={},
+        gateway=GatewayPolicy("http://localhost:4000/v1"),
+    )
+
+    with pytest.raises(ModelRegistryError, match="шлюз"):
+        registry.resolve("direct")
+
+
+async def test_gateway_rejects_direct_profile_on_add(store: SqliteProfileStore) -> None:
+    registry = ModelRegistry(
+        store=store,
+        client_factory=Factory(),
+        environ={},
+        gateway=GatewayPolicy("http://localhost:4000/v1"),
+    )
+
+    with pytest.raises(ModelRegistryError, match="шлюз"):
+        await registry.add(profile("direct", base_url="https://api.deepseek.com"), None)
+
+
+async def test_gateway_allows_gateway_profile(store: SqliteProfileStore) -> None:
+    registry = ModelRegistry(
+        store=store,
+        client_factory=Factory(),
+        environ={},
+        gateway=GatewayPolicy("http://localhost:4000/v1"),
+    )
+
+    report = await registry.add(profile("alias", base_url="http://localhost:4000/v1"), None)
+
+    assert report.ok
+    assert registry.names() == ["alias"]

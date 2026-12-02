@@ -27,10 +27,11 @@
 
 | Сервис | Протокол | Назначение | Конфигурация |
 |---|---|---|---|
-| Ollama | OpenAI-compat `/v1` | локальные LLM и эмбеддинги | `models.toml`, `embeddings.toml` |
-| DeepSeek | OpenAI-compat API | облачная LLM | `DEEPSEEK_API_KEY` |
+| LiteLLM Proxy | OpenAI-compat `/v1` | единая точка вызовов чата и эмбеддингов, бюджеты виртуальных ключей | `litellm_config.yaml`, `LITELLM_MASTER_KEY`, `LITELLM_API_KEY`, Docker Compose |
+| Ollama | OpenAI-compat `/v1` | локальные LLM и эмбеддинги | `litellm_config.yaml` (алиасы), `embeddings.toml` |
+| DeepSeek | OpenAI-compat API | облачная LLM | `litellm_config.yaml`, `DEEPSEEK_API_KEY` |
 | Любой OpenAI-совместимый (Yandex AI Studio, vLLM, LM Studio) | OpenAI-compat API | LLM | через `/add_provider` |
-| OpenAI (эмбеддинги) | `/v1/embeddings` | эмбеддинги | `embeddings.toml`, `OPENAI_API_KEY` |
+| OpenAI (эмбеддинги) | `/v1/embeddings` | эмбеддинги через алиас шлюза | `litellm_config.yaml`, `embeddings.toml`, `OPENAI_API_KEY` |
 | Telegram | Bot API | интерфейс | `ASSISTANT_TELEGRAM_BOT_TOKEN`, `ASSISTANT_TELEGRAM_OWNER_ID` |
 | Bing | RSS search | веб-поиск | без ключа (`adlt=strict`) |
 | Mwmbl | HTTP JSON API | веб-поиск | без ключа |
@@ -41,8 +42,9 @@
 |---|---|---|
 | `pyproject.toml` | TOML | проект, скрипт `assistant`, pyright, ruff, pytest |
 | `uv.lock` | TOML | зафиксированные зависимости |
-| `models.toml` | TOML | профили LLM (`default`, `[models.*]`) |
-| `embeddings.toml` | TOML | профили эмбеддингов (`default`, `[embedders.*]`) |
+| `models.toml` | TOML | профили LLM (`default`, `[models.*]`), адрес шлюза и алиасы |
+| `litellm_config.yaml` | YAML | алиасы чата и эмбеддингов, провайдеры LiteLLM Proxy |
+| `embeddings.toml` | TOML | профили эмбеддингов через шлюз (`default`, `[embedders.*]`) |
 | `.env` / `.env.example` | dotenv | секреты и настройки |
 | `.python-version` | текст | `3.12` |
 

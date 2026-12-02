@@ -1,9 +1,13 @@
 import asyncio
 from pathlib import Path
 
+import pytest
+
 from assistant.app import Plugins, build_runtime
+from assistant.app.bootstrap import build_model_registry
 from assistant.config import Settings
 from assistant.core.contracts import MemoryItem, RunFinished, Task
+from assistant.core.models.embedders import load_embedders_file
 from assistant.core.tools import StaticToolProvider
 from assistant.harness import InMemorySessionStore, read_trace
 from assistant.testing import (
@@ -97,6 +101,79 @@ def test_settings_accept_existing_env_names(tmp_path: Path) -> None:
     assert settings.llm_api_key.get_secret_value() == "sk-secret"
     assert "sk-secret" not in repr(settings)
     assert settings.command_timeout_s == 30
+
+
+def test_default_settings_point_to_llm_gateway(tmp_path: Path) -> None:
+    settings = Settings.load(None, workdir=tmp_path)
+
+    assert settings.llm_base_url == "http://localhost:4000/v1"
+
+
+def test_gateway_api_key_env_is_accepted(tmp_path: Path) -> None:
+    env = tmp_path / ".env"
+    env.write_text("LITELLM_API_KEY=sk-gateway\n", encoding="utf-8")
+
+    settings = Settings.load(env)
+
+    assert settings.llm_api_key.get_secret_value() == "sk-gateway"
+
+
+async def test_embedding_api_key_is_read_from_env_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = tmp_path / ".env"
+    env.write_text("LITELLM_API_KEY=sk-gateway\n", encoding="utf-8")
+    (tmp_path / "embeddings.toml").write_text(
+        'default = "gateway"\n\n'
+        "[embedders.gateway]\n"
+        'base_url = "http://localhost:4000"\n'
+        'model = "bge-m3"\n'
+        'api_key_env = "LITELLM_API_KEY"\n',
+        encoding="utf-8",
+    )
+    embedder_kwargs: dict[str, object] = {}
+
+    class FakeEmbedder:
+        def __init__(self, **kwargs: object) -> None:
+            embedder_kwargs.update(kwargs)
+
+        @property
+        def signature(self) -> str:
+            return "fake"
+
+    class FakeMemoryStore:
+        def __init__(self, **kwargs: object) -> None:
+            pass
+
+    monkeypatch.setattr("assistant.memory.embedder.OpenAICompatibleEmbedder", FakeEmbedder)
+    monkeypatch.setattr("assistant.memory.ChromaMemoryStore", FakeMemoryStore)
+
+    runtime = await build_runtime(
+        Settings.load(env, workdir=tmp_path),
+        Plugins(llm=FakeLLMClient([reply_text("ok")]), session_store=InMemorySessionStore()),
+    )
+    async with runtime:
+        pass
+
+    assert embedder_kwargs["api_key"] == "sk-gateway"
+
+
+def test_registry_enforces_gateway_by_default(tmp_path: Path) -> None:
+    settings = Settings.load(None, workdir=tmp_path)
+
+    registry = build_model_registry(settings)
+
+    assert registry.gateway is not None
+    assert registry.gateway.base_url == "http://localhost:4000/v1"
+
+
+def test_repository_embedding_profiles_point_to_gateway() -> None:
+    path = Path(__file__).resolve().parents[2] / "embeddings.toml"
+
+    profiles = load_embedders_file(path).profiles
+
+    assert profiles
+    assert all(p.base_url == "http://localhost:4000" for p in profiles)
 
 
 async def test_skills_folder_is_picked_up_automatically(tmp_path: Path) -> None:

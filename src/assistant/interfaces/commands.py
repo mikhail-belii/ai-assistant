@@ -17,7 +17,6 @@ from assistant.core.models import (
     ModelRegistryError,
     ProfileInfo,
     check_profile,
-    generate_secret_key,
 )
 from assistant.core.runtime import AgentRuntime
 from assistant.harness import DockerSandbox
@@ -353,9 +352,13 @@ class CommandHandler:
         if not self.registry.can_add:
             await io.say("Добавление моделей недоступно: хранилище профилей не подключено.")
             return
+        gateway = self.registry.gateway
+        if gateway is None:
+            await io.say("LLM-шлюз не настроен. Задайте ASSISTANT_GATEWAY_BASE_URL в .env.")
+            return
+        gateway_url = gateway.base_url
         await io.say(
-            "Добавление модели. Подойдёт любой OpenAI-совместимый провайдер "
-            "(Ollama, DeepSeek, Yandex AI Studio, vLLM, LM Studio и т.п.). "
+            "Добавление алиаса LLM-шлюза. Алиас должен быть описан в litellm_config.yaml. "
             "Пустой ответ — значение в скобках, «отмена» — выйти."
         )
         existing = set(self.registry.names())
@@ -366,27 +369,12 @@ class CommandHandler:
             return _field_error("name", value)
 
         name = await _ask_valid(io, "Короткое имя модели (например, deepseek)", check_name)
-        base_url = await _ask_valid(
-            io,
-            "Адрес API (Ollama — http://localhost:11434/v1, DeepSeek — https://api.deepseek.com)",
-            lambda value: _field_error("base_url", value),
-            default=DEFAULT_BASE_URL,
-        )
+        await io.say(f"Все запросы пойдут через шлюз {gateway_url}; адрес вводить не нужно.")
         model = await _ask_valid(
             io,
-            "Название модели у провайдера (например, qwen3:14b или deepseek-flash)",
-            lambda value: None if value else "Название не может быть пустым",
+            "Алиас модели в шлюзе (например, qwen3:14b или deepseek-flash)",
+            lambda value: None if value else "Алиас не может быть пустым",
         )
-        api_key = (
-            await io.ask("API-ключ (для локальной модели оставьте пустым)", secret=True)
-        ).strip()
-        if api_key and not self.registry.can_store_keys:
-            await io.say(
-                "Чтобы безопасно хранить ключи, в .env нужен мастер-ключ шифрования. "
-                "Добавьте строку и перезапустите ассистента:\n"
-                f"ASSISTANT_SECRET_KEY={generate_secret_key()}"
-            )
-            return
         window = await _ask_valid(
             io,
             "Размер окна контекста в токенах (смотрите в документации модели)",
@@ -394,11 +382,17 @@ class CommandHandler:
             default=str(DEFAULT_CONTEXT_WINDOW),
         )
 
-        profile = ModelProfile(
-            name=name, base_url=base_url, model=model, context_window=int(window)
+        profile = ModelProfile.model_validate(
+            {
+                "name": name,
+                "base_url": gateway_url,
+                "model": model,
+                "context_window": int(window),
+                "api_key_env": "LITELLM_API_KEY",
+            }
         )
         await io.say("Проверяю: отправляю тестовый запрос с вызовом инструмента…")
-        report = await self.registry.add(profile, api_key or None)
+        report = await self.registry.add(profile, None)
         if not report.ok:
             await io.say(f"✗ Модель не добавлена. {report.message}")
             return

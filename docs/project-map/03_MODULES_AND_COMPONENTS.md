@@ -54,11 +54,17 @@
 | `validation.py` | `check_profile`, `ValidationReport` | проверка модели (инструмент `ping`) |
 | `embedders.py` | `EmbedderProfile`, `load_embedders_file` | профили embedding-моделей |
 
+## core/gateway — политика шлюза
+
+| Файл | Сущность | Ответственность |
+|---|---|---|
+| `gateway.py` | `GatewayPolicy`, `GatewayPolicyError`, `gateway_root` | проверка, что профиль указывает на LLM-шлюз, а не на провайдера напрямую |
+
 ## core/llm — адаптер LLM API
 
 | Файл | Сущность | Ответственность |
 |---|---|---|
-| `openai_compatible.py` | `OpenAICompatibleClient`, `to_openai_message`, `to_openai_tool`, `from_openai_completion`, `parse_arguments` | вызов OpenAI-совместимого `chat.completions`, парсинг tool_calls/usage/reasoning |
+| `openai_compatible.py` | `OpenAICompatibleClient`, `to_openai_message`, `to_openai_tool`, `from_openai_completion`, `parse_arguments` | вызов OpenAI-совместимого `chat.completions` через шлюз, метаданные задачи в `extra_body`, парсинг tool_calls/usage/reasoning |
 
 ## core/tools — реестр инструментов
 
@@ -127,13 +133,20 @@
 | Файл | Сущность | Ответственность |
 |---|---|---|
 | `store.py` | `ChromaMemoryStore`, `select_recall_items` | `recall` (embedding + cosine score), `remember`, `forget`, `forget_by_query`, `clear_all`, реиндексация при смене модели, word-recall fallback, лимит записей |
-| `embedder.py` | `Embedder`, `OpenAICompatibleEmbedder` | эмбеддинги через `/v1/embeddings`, префиксы query/document |
+| `embedder.py` | `Embedder`, `OpenAICompatibleEmbedder` | эмбеддинги через `/v1/embeddings` шлюза, метаданные задачи, префиксы query/document |
 
 ## observability — телеметрия
 
 По умолчанию выключена (`ASSISTANT_TRACING_ENABLED=false`); короткие CLI-запуски
-пишут логи и JSONL-трейсы локально. При включении счётчики уходят через OTLP в
-OTel Collector, оттуда — в Prometheus и Grafana; спаны — в Phoenix.
+пишут логи и JSONL-трейсы локально. При включении клиентские счётчики `assistant_*`
+уходят через OTLP в OTel Collector, оттуда — в Prometheus и Grafana; спаны — в
+Phoenix (проект `ai-assistant`).
+
+Отдельно LiteLLM Proxy публикует метрики `litellm_*` на `/metrics` и отправляет
+свои OTel-спаны в тот же Collector. Prometheus скрапит шлюз отдельным job
+`litellm`, Grafana показывает его в отдельном дашборде, а Phoenix — в проекте
+`litellm-gateway`. Так клиентская телеметрия (поведение агента) не смешивается с
+телеметрией шлюза (провайдеры, задержки, стоимость).
 
 | Файл | Сущность | Ответственность |
 |---|---|---|
@@ -141,7 +154,7 @@ OTel Collector, оттуда — в Prometheus и Grafana; спаны — в Pho
 | `provider.py` | `Observability` | настройка `TracerProvider` / `MeterProvider`, `force_flush`, `shutdown` |
 | `sink.py` | `OtelEventSink` | события агента → спаны и метрики (`assistant.llm.tokens`, `assistant.tasks`, `assistant.errors`, `assistant.approvals`, `assistant.tools.calls`) |
 | `metrics.py` | `record_event`, `record_usage` | накопительные счётчики с безопасными метками |
-| `logging.py`, `context.py` | `configure_logging`, `bind_task_context` | корреляция логов по `task_id` / `trace_id` / `span_id` |
+| `logging.py`, `context.py` | `configure_logging`, `bind_task_context`, `gateway_metadata` | корреляция логов по `task_id` / `trace_id` / `span_id`; метаданные для LiteLLM |
 | `sampling.py`, `redaction.py` | адаптивная выборка, `mask_secrets` | конфиденциальность: тексты не попадают в телеметрию по умолчанию |
 | `usage.py` | `UsageStore` | локальный учёт токенов в `.assistant/usage.db` и команда `/usage` |
 
