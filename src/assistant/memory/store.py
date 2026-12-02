@@ -108,6 +108,10 @@ class ChromaMemoryStore:
             },
         )
 
+    async def aclose(self) -> None:
+        """Закрывает сетевые ресурсы embedding-адаптера."""
+        await self._embedder.aclose()
+
     async def _ensure_index(self) -> None:
         """Переиндексирует память, если сменилась embedding-модель."""
         if not self._needs_reindex:

@@ -282,3 +282,26 @@ async def test_stop_cancels_everything_and_rejects_new_tasks() -> None:
     assert waiting_result.stop_reason == "cancelled"
     with pytest.raises(RuntimeClosedError):
         await runtime.submit(Task(text="поздно"))
+
+
+async def test_stop_runs_registered_callbacks() -> None:
+    runtime, _ = make_runtime({})
+    called: list[str] = []
+
+    async def close_memory() -> None:
+        called.append("memory")
+
+    async def fail() -> None:
+        raise RuntimeError("сломалось")
+
+    async def close_last() -> None:
+        called.append("last")
+
+    runtime.add_stop_callback(close_memory)
+    runtime.add_stop_callback(fail)
+    runtime.add_stop_callback(close_last)
+
+    await runtime.start()
+    await asyncio.wait_for(runtime.stop(), timeout=5)
+
+    assert called == ["memory", "last"]

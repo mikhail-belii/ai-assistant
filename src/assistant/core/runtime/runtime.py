@@ -4,7 +4,7 @@ import asyncio
 import logging
 import time
 from collections import deque
-from collections.abc import AsyncGenerator, AsyncIterator, Iterable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from types import TracebackType
 from typing import TYPE_CHECKING
@@ -113,6 +113,7 @@ class AgentRuntime:
         self._calendar_history: dict[str, CalendarHistory] = {}
         self._sessions = sessions
         self._sinks = list(sinks)
+        self._stop_callbacks: list[Callable[[], Awaitable[None]]] = []
         self._owner_queue: deque[_Job] = deque()
         self._autonomous_queue: deque[_Job] = deque()
         self._paused: deque[_Job] = deque()
@@ -163,6 +164,10 @@ class AgentRuntime:
     def add_sink(self, sink: EventSink) -> None:
         self._sinks.append(sink)
 
+    def add_stop_callback(self, callback: Callable[[], Awaitable[None]]) -> None:
+        """Регистрирует освобождение ресурса при остановке рантайма."""
+        self._stop_callbacks.append(callback)
+
     async def start(self) -> None:
         if self._worker is None:
             self._closing = False
@@ -191,6 +196,11 @@ class AgentRuntime:
             await self._reminders.stop()
         if self._liquipedia is not None:
             await self._liquipedia.close()
+        for callback in self._stop_callbacks:
+            try:
+                await callback()
+            except Exception:
+                logger.exception("Не удалось освободить ресурс при остановке рантайма")
         self.forget_calendar_history()
         if self._observability is not None:
             self._observability.shutdown()

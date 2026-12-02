@@ -12,6 +12,7 @@ from pathlib import Path
 from aiogram import Bot
 
 from assistant.app import Plugins, build_runtime
+from assistant.app.asyncio_errors import install_transport_reset_filter
 from assistant.config import Settings
 from assistant.core.contracts import (
     AgentEvent,
@@ -350,6 +351,7 @@ class ConsoleApprovalHandler:
 
 
 async def run_cli(settings: Settings, options: CliOptions) -> None:
+    install_transport_reset_filter()
     set_interface("cli")
     workdir = settings.resolved_workdir()
     index = SessionIndex(settings.resolved_data_dir() / "sessions_index.json")

@@ -90,6 +90,7 @@
 | Файл | Сущность | Ответственность |
 |---|---|---|
 | `bootstrap.py` | `build_runtime`, `build_context`, `build_model_registry`, `default_system_prompt`, `Plugins`, `_explicit_web_search` | единственная точка сборки рантайма по `Settings` + `Plugins` |
+| `asyncio_errors.py` | `install_transport_reset_filter`, `is_ignorable_connection_reset` | понижает до `debug` шум `WinError 10054` при закрытии сокета в `_call_connection_lost`; остальные ошибки loop остаются видимыми |
 
 Порядок сборки в `build_runtime`: каталог скиллов → memory store (если включён и
 есть embedder-профиль) → встроенные инструменты + `load_skill` + плагины →
@@ -161,8 +162,8 @@
 
 | Файл | Сущность | Ответственность |
 |---|---|---|
-| `store.py` | `ChromaMemoryStore`, `select_recall_items` | `recall` (embedding + cosine score), `remember`, `forget`, `forget_by_query`, `clear_all`, реиндексация при смене модели, word-recall fallback (при недоступных embeddings — короткое предупреждение один раз и кулдаун), лимит записей |
-| `embedder.py` | `Embedder`, `OpenAICompatibleEmbedder` | эмбеддинги через `/v1/embeddings` шлюза, метаданные задачи, префиксы query/document |
+| `store.py` | `ChromaMemoryStore`, `select_recall_items` | `recall` (embedding + cosine score), `remember`, `forget`, `forget_by_query`, `clear_all`, реиндексация при смене модели, word-recall fallback (при недоступных embeddings — короткое предупреждение один раз и кулдаун), лимит записей; `aclose` закрывает адаптер |
+| `embedder.py` | `Embedder`, `OpenAICompatibleEmbedder` | эмбеддинги через `/v1/embeddings` шлюза, метаданные задачи, префиксы query/document; один `httpx.AsyncClient` на адаптер, закрывается через `aclose` |
 
 ## observability — телеметрия
 

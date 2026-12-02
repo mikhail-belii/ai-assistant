@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from contextvars import ContextVar
 from typing import cast
 
+import httpx
 from opentelemetry import trace
 
 from assistant.core.contracts import Usage
@@ -50,6 +51,9 @@ class Embedder:
     async def embed_documents(self, texts: Sequence[str]) -> list[list[float]]:
         return await self.embed(texts)
 
+    async def aclose(self) -> None:
+        """Освобождает сетевые ресурсы. По умолчанию освобождать нечего."""
+
 
 class OpenAICompatibleEmbedder(Embedder):
     """Embeddings через OpenAI-compatible API (Ollama, OpenAI, и т.д.)."""
@@ -69,7 +73,27 @@ class OpenAICompatibleEmbedder(Embedder):
         self._timeout = timeout
         self._query_prefix = query_prefix
         self._document_prefix = document_prefix
+        self._client: httpx.AsyncClient | None = None
         self.last_usage = Usage()
+
+    def _http_client(self) -> httpx.AsyncClient:
+        """Один клиент на адаптер: соединение со шлюзом переиспользуется.
+
+        Раньше клиент создавался на каждый запрос эмбеддинга и сразу закрывался.
+        На Windows закрытие сокета, который прокси Docker уже сбросил, приводило
+        к ``ConnectionResetError: WinError 10054`` в callback asyncio.
+        """
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(
+                timeout=self._timeout,
+                limits=httpx.Limits(max_keepalive_connections=2, keepalive_expiry=30.0),
+            )
+        return self._client
+
+    async def aclose(self) -> None:
+        client, self._client = self._client, None
+        if client is not None:
+            await client.aclose()
 
     @property
     def signature(self) -> str:
@@ -110,8 +134,6 @@ class OpenAICompatibleEmbedder(Embedder):
         )
 
     async def _embed(self, texts: Sequence[str]) -> list[list[float]]:
-        import httpx
-
         if not texts:
             return []
 
@@ -128,14 +150,13 @@ class OpenAICompatibleEmbedder(Embedder):
             metadata = gateway_metadata()
             if metadata:
                 request_payload["metadata"] = metadata
-            async with httpx.AsyncClient(timeout=self._timeout) as client:
-                resp = await client.post(
-                    url,
-                    headers={"Authorization": f"Bearer {self._api_key}"},
-                    json=request_payload,
-                )
-                resp.raise_for_status()
-                payload: object = resp.json()
+            resp = await self._http_client().post(
+                url,
+                headers={"Authorization": f"Bearer {self._api_key}"},
+                json=request_payload,
+            )
+            resp.raise_for_status()
+            payload: object = resp.json()
             self._record_usage(payload, span)
             payload_map = cast(dict[str, object], payload) if isinstance(payload, dict) else {}
             raw_data = payload_map.get("data", [])

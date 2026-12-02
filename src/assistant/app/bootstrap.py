@@ -4,10 +4,11 @@ import logging
 import os
 import platform
 import sys
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -312,7 +313,7 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
     if observability.config.enabled:
         sinks.append(OtelEventSink())
     sinks.extend(plugins.event_sinks)
-    return AgentRuntime(
+    runtime = AgentRuntime(
         agent=agent,
         sessions=sessions,
         sinks=sinks,
@@ -322,6 +323,10 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
         calendar=calendar,
         liquipedia=liquipedia,
     )
+    close_memory = getattr(memory_store, "aclose", None)
+    if close_memory is not None:
+        runtime.add_stop_callback(cast(Callable[[], Awaitable[None]], close_memory))
+    return runtime
 
 
 def _explicit_web_search(task: Task) -> ToolCall | None:
