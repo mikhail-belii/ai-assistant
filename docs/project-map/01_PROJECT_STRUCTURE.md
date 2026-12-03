@@ -32,6 +32,7 @@ src/assistant/
 │   ├── runtime/
 │   │   ├── __init__.py   # → AgentRuntime, TaskHandle, RuntimeClosedError
 │   │   └── runtime.py    # очередь задач, приоритет владельца, пауза/возобновление
+│   ├── gateway.py        # GatewayPolicy, GatewayPolicyError — запрет прямых вызовов провайдеров
 │   ├── context/
 │   │   ├── __init__.py   # → ContextManager, contributors, summarizer, tokens
 │   │   ├── manager.py    # ContextManager, ContextLimits, SummaryState, PreparedContext
@@ -132,6 +133,17 @@ tests/                    # тесты (pytest, asyncio auto)
 └── observability/        # test_lifecycle, test_logging, test_redaction, test_retention,
                           # test_sampling, test_spans, test_tool_metrics, test_usage
 ```
+
+## Файлы корня (инфраструктура)
+
+- `litellm_config.yaml` — алиасы моделей, провайдеры LiteLLM Proxy и callbacks
+  `otel`/`prometheus`; имена алиасов совпадают с полем `model` в `models.toml`.
+- `docker-compose.yml` — сервисы `litellm`, `phoenix`, `otel-collector`,
+  `prometheus`, `grafana`.
+- `prometheus.yml` — два scrape job: `assistant` (метрики клиента через
+  Collector) и `litellm` (метрики шлюза с `/metrics`).
+- `grafana/dashboards/` — отдельные дашборды клиента (`assistant.json`) и шлюза
+  (`litellm.json`).
 
 ## Конвенция импортов
 

@@ -7,6 +7,7 @@ from typing import Protocol
 
 from assistant.core.context import ContextLimits
 from assistant.core.contracts import GenerationSettings, LLMClient
+from assistant.core.gateway import GatewayPolicy, GatewayPolicyError
 from assistant.core.llm import OpenAICompatibleClient
 from assistant.core.models.profiles import ModelProfile, ProfileInfo, ProfileSource, mask_key
 from assistant.core.models.stores import SqliteProfileStore
@@ -75,6 +76,8 @@ class ModelRegistry:
         environ: Mapping[str, str] | None = None,
         limit_overrides: LimitOverrides | None = None,
         file_keys: Mapping[str, str] | None = None,
+        gateway: GatewayPolicy | None = None,
+        base_url: str | None = None,
     ) -> None:
         self._file_profiles = {p.name: p for p in file_profiles}
         self._file_keys = dict(file_keys or {})
@@ -83,6 +86,9 @@ class ModelRegistry:
         self._client_factory = client_factory or openai_client_factory()
         self._environ = environ if environ is not None else os.environ
         self._overrides = limit_overrides or LimitOverrides()
+        self._gateway = gateway
+        gateway_url = gateway.base_url if gateway is not None else ""
+        self._base_url = (base_url if base_url is not None else gateway_url).strip().rstrip("/")
         self._runtime_default: str | None = None
         self._clients: dict[str, tuple[ModelProfile, str | None, LLMClient]] = {}
 
@@ -93,6 +99,11 @@ class ModelRegistry:
     @property
     def can_store_keys(self) -> bool:
         return self._store is not None and self._store.can_store_keys
+
+    @property
+    def gateway(self) -> GatewayPolicy | None:
+        """Политика шлюза, которой должны соответствовать профили."""
+        return self._gateway
 
     def names(self) -> list[str]:
         return list(self._entries())
@@ -137,6 +148,7 @@ class ModelRegistry:
         if entry is None:
             available = ", ".join(entries) or "нет"
             raise UnknownModelError(f"Модель '{target}' не найдена. Доступные: {available}")
+        self._check_gateway(entry.profile)
 
         cached = self._clients.get(target)
         if cached is not None and cached[0] == entry.profile and cached[1] == entry.api_key:
@@ -163,7 +175,9 @@ class ModelRegistry:
         )
 
     async def check(self, profile: ModelProfile, api_key: str | None) -> ValidationReport:
-        return await check_profile(self._client_factory(profile, api_key), profile)
+        effective = self._with_gateway_url(profile)
+        self._check_gateway(effective)
+        return await check_profile(self._client_factory(effective, api_key), effective)
 
     async def add(
         self, profile: ModelProfile, api_key: str | None, validate: bool = True
@@ -173,6 +187,8 @@ class ModelRegistry:
             raise ModelRegistryError(
                 f"Имя '{profile.name}' занято профилем из models.toml, выберите другое"
             )
+        effective = self._with_gateway_url(profile)
+        self._check_gateway(effective)
         if api_key and not store.can_store_keys:
             raise ModelRegistryError(
                 "Чтобы сохранять ключи, задайте ASSISTANT_SECRET_KEY в .env "
@@ -180,11 +196,13 @@ class ModelRegistry:
                 'generate_secret_key; print(generate_secret_key())")'
             )
         report = (
-            await self.check(profile, api_key)
+            await self.check(effective, api_key)
             if validate
             else ValidationReport(ok=True, message="Проверка пропущена")
         )
         if report.ok:
+            # Сохраняем профиль без адреса: при смене ASSISTANT_GATEWAY_BASE_URL
+            # он продолжит указывать на актуальный шлюз.
             store.save(profile, api_key)
             self._clients.pop(profile.name, None)
         return report
@@ -217,16 +235,37 @@ class ModelRegistry:
             key = self._file_keys.get(profile.name)
             if key is None and profile.api_key_env:
                 key = self._environ.get(profile.api_key_env)
-            entries[profile.name] = _Entry(profile=profile, source="file", api_key=key)
+            entries[profile.name] = _Entry(
+                profile=self._with_gateway_url(profile), source="file", api_key=key
+            )
         if self._store is not None:
             for stored in self._store.list():
                 if stored.profile.name not in entries:
+                    key = stored.api_key
+                    if key is None and stored.profile.api_key_env:
+                        key = self._environ.get(stored.profile.api_key_env)
                     entries[stored.profile.name] = _Entry(
-                        profile=stored.profile, source="user", api_key=stored.api_key
+                        profile=self._with_gateway_url(stored.profile),
+                        source="user",
+                        api_key=key,
                     )
         return entries
+
+    def _with_gateway_url(self, profile: ModelProfile) -> ModelProfile:
+        """Подставляет единый адрес шлюза, если профиль его не задаёт."""
+        if profile.base_url or not self._base_url:
+            return profile
+        return profile.model_copy(update={"base_url": self._base_url})
 
     def _require_store(self) -> SqliteProfileStore:
         if self._store is None:
             raise ModelRegistryError("Хранилище пользовательских профилей не подключено")
         return self._store
+
+    def _check_gateway(self, profile: ModelProfile) -> None:
+        if self._gateway is None:
+            return
+        try:
+            self._gateway.check(profile.base_url, kind=f"Профиль '{profile.name}'")
+        except GatewayPolicyError as e:
+            raise ModelRegistryError(str(e)) from e

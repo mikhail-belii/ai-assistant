@@ -34,8 +34,12 @@ flowchart TB
     sinks -->|"при включении"| otel["Observability<br/>OTel: спаны, метрики, логи"]
     otel --> collector["OTel Collector"]
     collector --> phoenix["Phoenix (трейсы)"]
-    collector --> prom["Prometheus → Grafana (метрики)"]
-    models --> llm["LLM-провайдеры<br/>Ollama, DeepSeek, ..."]
+    collector --> prom["Prometheus → Grafana<br/>assistant_* и litellm_*"]
+    models --> gateway["LiteLLM Proxy :4000<br/>алиасы, ключи, токены"]
+    gateway -->|"/metrics (prometheus)"| prom
+    gateway -->|"OTel-спаны"| collector
+    memory -->|эмбеддинги| gateway
+    gateway --> llm["LLM-провайдеры<br/>Ollama, DeepSeek, ..."]
     tools["Инструменты<br/>tools_builtin + MCP"] -->|ToolProvider| registry
     tools --> calendar["GoogleCalendar<br/>OAuth-токены и REST-клиент"]
     owner -->|"локальная команда /calendar"| calendar
@@ -56,7 +60,7 @@ sequenceDiagram
     participant AG as Agent
     participant CM as ContextManager
     participant MR as ModelRegistry
-    participant LLM as LLM API
+    participant LLM as LiteLLM Proxy → LLM API
     participant TR as ToolRegistry
     participant G as ApprovalGate
     participant SK as EventSink
@@ -69,7 +73,7 @@ sequenceDiagram
     AG->>CM: build_memory_context(task)
     loop по шагам (max_steps/tokens)
         AG->>CM: prepare(messages) → summary/compact/truncate/drop
-        AG->>LLM: complete(messages, specs, settings)
+        AG->>LLM: complete(messages, specs, settings) + metadata(task_id, session_id, ...)
         LLM-->>AG: LLMResponse (text | tool_calls)
         alt tool_calls
             AG->>G: evaluate → allow/deny/ask
@@ -131,9 +135,11 @@ flowchart TB
     end
     MT --> MR["ModelRegistry"]
     DB --> MR
+    GP["GatewayPolicy<br/>единый адрес из env"] -->|проверка и подстановка base_url| MR
     MR -->|resolve| RM["ResolvedModel<br/>client + settings + limits"]
     RM --> CL["OpenAICompatibleClient"]
-    CL --> API["OpenAI-compat API"]
+    CL --> GW["LiteLLM Proxy :4000"]
+    GW --> API["OpenAI-compat API"]
     KEY["ASSISTANT_SECRET_KEY"] --> SB["SecretBox (Fernet)"]
     SB --> DB
 ```

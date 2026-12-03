@@ -17,6 +17,7 @@ from assistant.core.contracts import (
     Task,
     ToolSpec,
 )
+from assistant.core.gateway import GatewayPolicy
 from assistant.core.models import (
     LimitOverrides,
     MissingSecretKeyError,
@@ -138,7 +139,10 @@ def test_models_file(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("content", "fragment"),
-    [("[models.a\n", "синтаксиса"), ('[models.a]\nmodel = "x"\n', "профиль 'a'")],
+    [
+        ("[models.a\n", "синтаксиса"),
+        ('[models.a]\nbase_url = "ftp://x"\nmodel = "x"\n', "профиль 'a'"),
+    ],
 )
 def test_models_file_errors(tmp_path: Path, content: str, fragment: str) -> None:
     file = tmp_path / "models.toml"
@@ -344,3 +348,84 @@ async def test_unknown_task_model_fails_cleanly(store: SqliteProfileStore) -> No
 def test_agent_requires_model_source() -> None:
     with pytest.raises(ValueError, match="реестр моделей"):
         Agent()
+
+
+def test_gateway_rejects_direct_profile_on_resolve(store: SqliteProfileStore) -> None:
+    registry = ModelRegistry(
+        [profile("direct", base_url="https://api.deepseek.com")],
+        store=store,
+        client_factory=Factory(),
+        environ={},
+        gateway=GatewayPolicy("http://localhost:4000/v1"),
+    )
+
+    with pytest.raises(ModelRegistryError, match="шлюз"):
+        registry.resolve("direct")
+
+
+async def test_gateway_rejects_direct_profile_on_add(store: SqliteProfileStore) -> None:
+    registry = ModelRegistry(
+        store=store,
+        client_factory=Factory(),
+        environ={},
+        gateway=GatewayPolicy("http://localhost:4000/v1"),
+    )
+
+    with pytest.raises(ModelRegistryError, match="шлюз"):
+        await registry.add(profile("direct", base_url="https://api.deepseek.com"), None)
+
+
+async def test_gateway_allows_gateway_profile(store: SqliteProfileStore) -> None:
+    registry = ModelRegistry(
+        store=store,
+        client_factory=Factory(),
+        environ={},
+        gateway=GatewayPolicy("http://localhost:4000/v1"),
+    )
+
+    report = await registry.add(profile("alias", base_url="http://localhost:4000/v1"), None)
+
+    assert report.ok
+    assert registry.names() == ["alias"]
+
+
+def test_profile_without_base_url_uses_gateway_env(store: SqliteProfileStore) -> None:
+    seen: list[str] = []
+
+    def factory(candidate: ModelProfile, api_key: str | None) -> LLMClient:
+        seen.append(candidate.base_url)
+        return PingingLLM()
+
+    registry = ModelRegistry(
+        [profile("alias", base_url="")],
+        store=store,
+        client_factory=factory,
+        environ={},
+        gateway=GatewayPolicy("http://localhost:4000/v1"),
+        base_url="http://localhost:4000/v1",
+    )
+
+    resolved = registry.resolve("alias")
+
+    assert resolved.base_url == "http://localhost:4000/v1"
+    assert seen == ["http://localhost:4000/v1"]
+    assert registry.profiles()[0].profile.base_url == "http://localhost:4000/v1"
+
+
+async def test_stored_profile_without_base_url_keeps_following_gateway(
+    store: SqliteProfileStore,
+) -> None:
+    registry = ModelRegistry(
+        store=store,
+        client_factory=Factory(),
+        environ={},
+        gateway=GatewayPolicy("http://localhost:4000/v1"),
+        base_url="http://localhost:4000/v1",
+    )
+
+    await registry.add(profile("alias", base_url=""), None, validate=False)
+
+    stored = store.get("alias")
+    assert stored is not None
+    assert stored.profile.base_url == ""
+    assert registry.resolve("alias").base_url == "http://localhost:4000/v1"

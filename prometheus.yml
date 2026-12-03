@@ -2,6 +2,14 @@ global:
   scrape_interval: 15s
 
 scrape_configs:
+  # Метрики клиента: задачи, ошибки, токены, инструменты, подтверждения.
   - job_name: assistant
     static_configs:
       - targets: ["otel-collector:8889"]
+
+  # Метрики шлюза: запросы, провайдеры, задержки, стоимость и бюджеты.
+  # job отделяет их от клиентских assistant_* в Prometheus и Grafana.
+  - job_name: litellm
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["litellm:4000"]

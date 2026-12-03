@@ -1,16 +1,17 @@
 default = "local"
 
+# Все запросы идут через LiteLLM Proxy. Поле model — имя алиаса из litellm_config.yaml.
+# Адрес шлюза один для всех моделей: ASSISTANT_GATEWAY_BASE_URL в .env.
 [models.local]
-description = "Локальная Qwen3 14B через Ollama"
-base_url = "http://localhost:11434/v1"
+description = "Локальная Qwen3 14B через шлюз (Ollama)"
 model = "qwen3:14b"
+api_key_env = "LITELLM_API_KEY"
 context_window = 8192
 max_output_tokens = 4096
 
 [models.deepseek]
-description = "DeepSeek Flash, облако"
-base_url = "https://api.deepseek.com"
+description = "DeepSeek Flash через шлюз"
 model = "deepseek-flash"
-api_key_env = "DEEPSEEK_API_KEY"
+api_key_env = "LITELLM_API_KEY"
 context_window = 131072
 max_output_tokens = 8192

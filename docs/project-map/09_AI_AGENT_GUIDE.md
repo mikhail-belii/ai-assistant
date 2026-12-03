@@ -25,7 +25,9 @@
 | Расписание и турниры Dota 2 | `src/assistant/liquipedia.py`, `src/assistant/tools_builtin/dota2.py` | `app.bootstrap`, `core.runtime`, `tools_builtin.web_safety` |
 | Контекст/системный промпт/пересказ | `src/assistant/core/context/{manager,contributors,summarizer,tokens}.py` | `core.contracts.context`, `skills.catalog`, `memory.store` |
 | Модели и провайдеры | `src/assistant/core/models/{profiles,registry,stores,secrets,validation,embedders}.py`, `models.toml` | `core.llm`, `config` |
-| LLM-адаптер (API) | `src/assistant/core/llm/openai_compatible.py` | `core.contracts.llm`, `core.contracts.messages` |
+| LLM-адаптер (API) | `src/assistant/core/llm/openai_compatible.py` | `core.contracts.llm`, `core.contracts.messages`, `observability.context` |
+| Политика шлюза | `src/assistant/core/gateway.py` | `core.models.registry`, `app.bootstrap`, `config` |
+| LLM-шлюз | `litellm_config.yaml`, `docker-compose.yml`, `prometheus.yml`, `models.toml`, `embeddings.toml`, `.env.example` | `core.gateway`, `core.models`, `core.llm`, `config`, `app.bootstrap` |
 | Инструменты (схемы/валидация/таймауты) | `src/assistant/core/tools/registry.py`, `src/assistant/tools_builtin/*.py` | `core.contracts.tools` |
 | Файловые инструменты/безопасность путей | `src/assistant/tools_builtin/filesystem.py` | `core.contracts.tools`, `harness.sandbox` |
 | Команды оболочки/песочница | `src/assistant/tools_builtin/shell.py`, `harness/sandbox.py` | `core.contracts.sandbox` |
@@ -35,7 +37,7 @@
 | Подтверждения/политики | `src/assistant/harness/{approvals,policy}.py` | `core.contracts.approvals`, `core.agent.loop` |
 | История сессий | `src/assistant/harness/sessions.py` | `core.contracts.sessions` |
 | Трейсинг/события | `src/assistant/harness/tracing.py`, `core/contracts/events.py` | `core.runtime`, `interfaces.cli` |
-| Наблюдаемость (метрики/спаны/логи) | `src/assistant/observability/*.py` | `core.agent.loop`, `core.runtime`, `interfaces.*`, Docker-стек в корне репозитория |
+| Наблюдаемость (метрики/спаны/логи) | `src/assistant/observability/*.py`, `otel-collector-config.yaml`, `prometheus.yml`, `grafana/dashboards/*.json` | `core.agent.loop`, `core.runtime`, `interfaces.*`, Docker-стек в корне репозитория |
 | Сборка (DI) | `src/assistant/app/bootstrap.py` | всё перечисленное выше |
 | Конфигурация | `src/assistant/config.py`, `.env.example` | `app.bootstrap`, `interfaces.*` |
 | Контракты (общий язык) | `src/assistant/core/contracts/*.py` | весь проект (правило: без обратной несовместимости) |

@@ -97,6 +97,25 @@ def set_interface(interface: str) -> None:
     update_task_context(interface=interface)
 
 
+def gateway_metadata() -> dict[str, str]:
+    """Метаданные задачи для запросов к LLM-шлюзу.
+
+    LiteLLM пишет их в логи и спаны, поэтому вызов можно связать с задачей,
+    сессией и каналом, не добавляя поля в контракт ``LLMClient``.
+    """
+    context = current_context()
+    values: dict[str, str | int | None] = {
+        "task_id": context.task_id,
+        "session_id": context.session_id,
+        "source": context.source,
+        "interface": context.interface,
+        "model_profile": context.model_profile,
+        "call_purpose": current_call_purpose(),
+        "step": context.step,
+    }
+    return {key: str(value) for key, value in values.items() if value is not None and value != ""}
+
+
 def trace_ids() -> tuple[str | None, str | None]:
     """Возвращает hex-строки trace_id/span_id активного OTel-спана, если он есть."""
     span_context = trace.get_current_span().get_span_context()

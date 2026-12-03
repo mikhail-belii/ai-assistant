@@ -1,0 +1,55 @@
+# Конфигурация LiteLLM Proxy — единая точка вызовов моделей.
+# Имена model_name совпадают с полем model в models.toml и embeddings.toml.
+model_list:
+  - model_name: qwen3:14b
+    litellm_params:
+      model: ollama/qwen3:14b
+      # Ollama слушает на хосте; из контейнера он доступен через host.docker.internal.
+      api_base: http://host.docker.internal:11434
+      api_key: ollama
+
+  - model_name: deepseek-flash
+    litellm_params:
+      model: deepseek/deepseek-flash
+      api_key: os.environ/DEEPSEEK_API_KEY
+
+  # Embedding-алиасы: те же модели доступны через /v1/embeddings шлюза.
+  - model_name: bge-m3
+    litellm_params:
+      model: ollama/bge-m3
+      api_base: http://host.docker.internal:11434
+      api_key: ollama
+
+  - model_name: nomic-embed-text
+    litellm_params:
+      model: ollama/nomic-embed-text
+      api_base: http://host.docker.internal:11434
+      api_key: ollama
+
+  - model_name: text-embedding-3-small
+    litellm_params:
+      model: openai/text-embedding-3-small
+      api_key: os.environ/OPENAI_API_KEY
+
+litellm_settings:
+  # Не передавать провайдеру параметры, которые он не поддерживает.
+  drop_params: true
+  # Внутренняя телеметрия LiteLLM не нужна: мы используем OTel и Prometheus.
+  telemetry: false
+  # OTel — трассировка запросов, Prometheus — метрики шлюза (/metrics).
+  # Метрики шлюза и метрики клиента (assistant_*) идут в разные job и дашборды.
+  callbacks: ["otel", "prometheus"]
+  # /metrics без отдельного Bearer: его скрапит только Prometheus внутри
+  # Docker-сети. Порт 4000 опубликован на хост, поэтому не выставляйте его
+  # в недоверенную сеть.
+  require_auth_for_metrics_endpoint: false
+
+# Не логировать prompt/response в OTel: в Phoenix попадают только спаны и Usage.
+callback_settings:
+  otel:
+    message_logging: false
+
+general_settings:
+  # Административный ключ шлюза. Клиентский ключ создаётся через /key/generate;
+  # на первом запуске можно использовать тот же ключ в LITELLM_API_KEY.
+  master_key: os.environ/LITELLM_MASTER_KEY

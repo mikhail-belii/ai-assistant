@@ -4,10 +4,11 @@ import logging
 import os
 import platform
 import sys
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -37,6 +38,7 @@ from assistant.core.contracts import (
     ToolCall,
     ToolProvider,
 )
+from assistant.core.gateway import GatewayPolicy, GatewayPolicyError, gateway_root
 from assistant.core.models import (
     ClientFactory,
     LimitOverrides,
@@ -154,6 +156,7 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
         from assistant.memory import ChromaMemoryStore
         from assistant.memory.embedder import OpenAICompatibleEmbedder
 
+        gateway = GatewayPolicy(settings.gateway_base_url)
         embedders_file = load_embedders_file(
             settings.resolved_models_file().parent / settings.memory_embedders_file
         )
@@ -167,14 +170,23 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
                     break
 
         if profile is not None:
+            base_url = profile.base_url or gateway_root(settings.gateway_base_url)
+            try:
+                gateway.check(base_url, kind=f"Embedding-профиль '{profile.name}'")
+            except GatewayPolicyError as e:
+                raise RuntimeError(str(e)) from e
             api_key = profile.api_key
             if api_key is None and profile.api_key_env:
-                api_key = os.environ.get(profile.api_key_env)
-            # Для локальных моделей (Ollama) ключ может отсутствовать
+                api_key = _environment(settings).get(profile.api_key_env)
+            if api_key is None:
+                raise RuntimeError(
+                    f"Embedding-профиль '{profile.name}' требует ключ шлюза: "
+                    f"задайте {profile.api_key_env or 'api_key'} в окружении или .env"
+                )
             embedder = OpenAICompatibleEmbedder(
                 model=profile.model,
-                base_url=profile.base_url,
-                api_key=api_key or "ollama",
+                base_url=base_url,
+                api_key=api_key,
                 query_prefix=profile.query_prefix,
                 document_prefix=profile.document_prefix,
             )
@@ -302,7 +314,7 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
     if observability.config.enabled:
         sinks.append(OtelEventSink())
     sinks.extend(plugins.event_sinks)
-    return AgentRuntime(
+    runtime = AgentRuntime(
         agent=agent,
         sessions=sessions,
         sinks=sinks,
@@ -312,6 +324,10 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
         calendar=calendar,
         liquipedia=liquipedia,
     )
+    close_memory = getattr(memory_store, "aclose", None)
+    if close_memory is not None:
+        runtime.add_stop_callback(cast(Callable[[], Awaitable[None]], close_memory))
+    return runtime
 
 
 def _explicit_web_search(task: Task) -> ToolCall | None:
@@ -377,17 +393,18 @@ def build_model_registry(settings: Settings, llm: LLMClient | None = None) -> Mo
             keep_recent_steps=settings.context_keep_recent_steps,
         ),
         file_keys=file_keys,
+        gateway=GatewayPolicy(settings.gateway_base_url),
+        base_url=settings.gateway_base_url,
     )
 
 
 def legacy_profile(settings: Settings) -> ModelProfile:
     return ModelProfile(
         name=LEGACY_PROFILE_NAME,
-        base_url=settings.llm_base_url,
         model=settings.llm_model,
         context_window=settings.llm_context_window,
         temperature=settings.llm_temperature,
-        description="Модель из переменных OPENAI_BASE_URL / MODEL в .env",
+        description="Модель из переменных MODEL и ключа шлюза в .env",
     )
 
 

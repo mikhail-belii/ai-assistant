@@ -54,9 +54,15 @@ pydantic-моделей внутри `contracts/`), что позволяет п
   `ContextContributor` и подготовка списка сообщений (пересказ/обрезка/выкидывание).
 - **ModelRegistry** (`core/models/registry.py`) — объединяет профили из
   `models.toml` и SQLite (`SqliteProfileStore`), разрешает модель в
-  `ResolvedModel(client, settings, limits)`.
+  `ResolvedModel(client, settings, limits)`; через `GatewayPolicy` отклоняет
+  прямые адреса провайдеров.
 - **OpenAICompatibleClient** (`core/llm/openai_compatible.py`) — единый адаптер
-  LLM API.
+  LLM API; добавляет в запрос метаданные задачи для логов шлюза.
+- **LiteLLM Proxy** (`litellm_config.yaml`, Docker Compose) — LLM-шлюз перед
+  провайдерами: алиасы чата и эмбеддингов, ключи провайдеров, виртуальные ключи
+  с бюджетами, точка учёта вызовов. Публикует метрики `litellm_*` на `/metrics`
+  и OTel-спаны в проект Phoenix `litellm-gateway`; клиентские `assistant_*` и
+  трассы `ai-assistant` остаются отдельными источниками.
 - **ToolRegistry** (`core/tools/registry.py`) — регистрация инструментов, валидация
   аргументов, таймауты, обрезка вывода, единая обработка ошибок.
 - **ApprovalGate + PolicySet** (`harness/approvals.py`, `harness/policy.py`) —
@@ -67,7 +73,7 @@ pydantic-моделей внутри `contracts/`), что позволяет п
 - **SqliteSessionStore** (`harness/sessions.py`) — история диалогов.
 - **JsonlTracer** (`harness/tracing.py`) — запись событий в JSONL.
 - **ChromaMemoryStore** (`memory/store.py`) — векторная память; **OpenAICompatibleEmbedder**
-  (`memory/embedder.py`) — эмбеддинги через API.
+  (`memory/embedder.py`) — эмбеддинги через API шлюза.
 - **DirectorySkillCatalog** (`skills/catalog.py`) — чтение скиллов.
 - **build_runtime** (`app/bootstrap.py`) — собирает всё вместе по `Settings` и `Plugins`.
 
@@ -101,8 +107,9 @@ flowchart TB
     end
 
     subgraph Out["Внешний мир"]
+        GW["LiteLLM Proxy :4000<br/>алиасы, ключи, токены"]
         LLM["OpenAI-совместимые провайдеры<br/>(Ollama, DeepSeek, ...)"]
-        EMB["Embedding API"]
+        EMB["Embedding API через шлюз"]
         WEB["Brave / Tavily<br/>резерв Bing RSS + Mwmbl"]
         TGAPI["Telegram Bot API"]
         GCAPI["Google Calendar API"]
@@ -132,8 +139,10 @@ flowchart TB
     REM --> TGAPI
     CM --> SK
     CM --> MEM
-    MR --> LLM
-    MEM --> EMB
+    MR --> GW
+    MEM --> GW
+    GW --> LLM
+    GW --> EMB
     TB --> WEB
     TG --> TGAPI
     RT -->|"события"| SINK["EventSink<br/>JsonlTracer, ..."]

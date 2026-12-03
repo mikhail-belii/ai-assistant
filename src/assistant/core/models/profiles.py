@@ -16,7 +16,8 @@ _NAME_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,39}$")
 class ModelProfile(BaseModel):
     name: str
     provider: ProviderKind = "openai_compatible"
-    base_url: str
+    # Пустое значение — адрес берётся из ASSISTANT_GATEWAY_BASE_URL.
+    base_url: str = ""
     model: str
     context_window: int = Field(default=8192, ge=1024)
     max_output_tokens: int | None = Field(default=None, ge=1)
@@ -37,6 +38,8 @@ class ModelProfile(BaseModel):
     @classmethod
     def _check_url(cls, value: str) -> str:
         value = value.strip().rstrip("/")
+        if not value:
+            return ""
         if not value.startswith(("http://", "https://")):
             raise ValueError("адрес должен начинаться с http:// или https://")
         return value

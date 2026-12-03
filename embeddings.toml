@@ -1,29 +1,21 @@
 default = "bge_m3"
 
-# bge-m3 хорошо работает с русским и не требует префиксов запроса/документа.
+# Все embedding-запросы идут через LiteLLM Proxy. Адаптер добавляет
+# "/v1/embeddings" к корню шлюза. Поле model — алиас из litellm_config.yaml.
+# Адрес шлюза один для всех эмбеддингов: ASSISTANT_GATEWAY_BASE_URL в .env.
 [embedders.bge_m3]
-description = "bge-m3 через Ollama (рекомендуется для русского)"
-base_url = "http://localhost:11434"
+description = "bge-m3 через шлюз (Ollama); рекомендуется для русского"
 model = "bge-m3"
+api_key_env = "LITELLM_API_KEY"
 
-# Более легкая модель, но плохо работает с русским языком.
 [embedders.ollama]
-description = "nomic-embed-text через Ollama"
-base_url = "http://localhost:11434"
+description = "nomic-embed-text через шлюз (Ollama)"
 model = "nomic-embed-text"
+api_key_env = "LITELLM_API_KEY"
 query_prefix = "search_query: "
 document_prefix = "search_document: "
 
-# Через OpenAI API (с API ключом из переменной окружения)
 [embedders.openai]
-description = "text-embedding-3-small через OpenAI"
-base_url = "https://api.openai.com/v1"
+description = "text-embedding-3-small через шлюз (OpenAI)"
 model = "text-embedding-3-small"
-api_key_env = "OPENAI_API_KEY"
-
-# Через OpenAI API (с прямым ключом)
-[embedders.openai_direct]
-description = "text-embedding-3-small с прямым ключом"
-base_url = "https://api.openai.com/v1"
-model = "text-embedding-3-small"
-api_key = "sk-..."
+api_key_env = "LITELLM_API_KEY"

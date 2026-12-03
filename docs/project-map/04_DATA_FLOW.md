@@ -22,6 +22,8 @@ Agent.run(task, history, control)  ── асинхронный генерат�
   │    ├─ ContextManager.prepare → summary | compact | truncate | drop
   │    │     └─ emit ContextCompacted (если изменилось)
   │    ├─ client.complete(prepared_messages, specs, settings)
+  │    │     ├─ metadata: task_id, session_id, source, interface, call_purpose
+  │    │     ├─ POST http://localhost:4000/v1/chat/completions → LiteLLM Proxy → провайдер
   │    │     └─ emit LLMResponded; калибровка TokenCounter
   │    ├─ если нет tool_calls → emit RunFinished, выход
   │    └─ иначе для каждого вызова:
@@ -81,10 +83,10 @@ remember(text, instruction, category, tags)
       └─ enforce max_items (удаление самых старых)
 
 recall(query)
-  → embedder.embed_query(query) → вектор
+  → embedder.embed_query(query) → POST http://localhost:4000/v1/embeddings (алиас шлюза) → вектор
   → collection.query(n_results=limit*2, distances)
   → score = max(0, 1 - distance)  (cosine similarity)
-  → select_recall_items(limit, threshold, window)
+  → select_recall_items(limit, threshold)
   → список MemoryItem (текст + instruction + tags + score)
 ```
 
@@ -128,3 +130,21 @@ gate.ask(task, call, risk)
 CLI: `ConsoleApprovalHandler` спрашивает в консоли. Telegram: `TelegramInterface`
 шлёт inline-клавиатуру `approval:<key>:yes|no` (таймаут 120 с). Автономный режим
 по умолчанию: `AutoDeny("в автономном режиме опасные действия запрещены")`.
+
+## 7. Поток телеметрии (клиент и шлюз)
+
+```
+Клиент (ai-assistant)
+  → OTLP/HTTP :4318 → OTel Collector
+      ├─ metrics → Prometheus job "assistant" → Grafana «AI Assistant — токены и задачи»
+      └─ traces  → Phoenix project "ai-assistant"
+
+LiteLLM Proxy
+  ├─ /metrics (callback prometheus) → Prometheus job "litellm" → Grafana «AI Assistant — шлюз LiteLLM»
+  └─ OTLP/HTTP :4318 (callback otel) → OTel Collector → Phoenix project "litellm-gateway"
+```
+
+Клиентские метрики называются `assistant_*` и описывают поведение агента;
+метрики шлюза — `litellm_*` и описывают запросы, провайдеров, токены, задержки и
+стоимость. Разделение обеспечивается разными Prometheus job, разными дашбордами
+Grafana и разными проектами Phoenix.
