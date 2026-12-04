@@ -496,7 +496,7 @@ max_output_tokens = 8192
 Проверить связку изнутри контейнера (в образе LiteLLM нет `curl`, зато есть Python):
 
 ```bash
-docker exec assistant-observability-litellm-1 /app/.venv/bin/python3 -c \
+docker exec ai-assistant-litellm-1 /app/.venv/bin/python3 -c \
   "import urllib.request; print(urllib.request.urlopen('http://host.docker.internal:11434/api/tags', timeout=8).read(200).decode())"
 ```
 
