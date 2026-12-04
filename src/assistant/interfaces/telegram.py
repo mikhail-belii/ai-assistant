@@ -59,19 +59,28 @@ class TelegramInterface:
         console_approval: ApprovalHandler,
         *,
         settings: Settings | None = None,
+        session_index: SessionIndex | None = None,
     ) -> None:
         self.bot = bot
         self.owner_id = owner_id
         self.console_approval = console_approval
         self.settings = settings
+        self._session_index = session_index
         self.dispatcher = Dispatcher()
         self._chats: dict[str, int] = {}
         self._pending: dict[str, tuple[int, asyncio.Future[Decision]]] = {}
 
     @asynccontextmanager
-    async def polling(self, runtime: AgentRuntime, session_id: str) -> AsyncGenerator[None]:
+    async def polling(
+        self,
+        runtime: AgentRuntime,
+        session_id: str,
+        *,
+        state: ChatState | None = None,
+    ) -> AsyncGenerator[None]:
+        chat_state = state or ChatState(session_id=session_id)
         self.dispatcher.message.register(
-            self._message_handler(runtime, ChatState(session_id=session_id)),
+            self._message_handler(runtime, chat_state),
             F.chat.type == "private",
             F.from_user.id == self.owner_id,
             F.text,
@@ -107,11 +116,9 @@ class TelegramInterface:
     def _message_handler(
         self, runtime: AgentRuntime, state: ChatState
     ) -> Callable[[Message], Coroutine[None, None, None]]:
-        index = (
-            SessionIndex(self.settings.resolved_data_dir() / "sessions_index.json")
-            if self.settings is not None
-            else None
-        )
+        index = self._session_index
+        if index is None and self.settings is not None:
+            index = SessionIndex(self.settings.resolved_data_dir() / "sessions_index.json")
         workdir = self.settings.resolved_workdir() if self.settings is not None else None
         commands = CommandHandler(
             runtime,
@@ -120,7 +127,7 @@ class TelegramInterface:
             session_index=index,
             workdir=workdir,
         )
-        if index is not None:
+        if index is not None and state.model is None:
             entry = index.get(state.session_id)
             if entry is not None and entry.model and entry.model in commands.registry.names():
                 state.model = entry.model

@@ -16,6 +16,21 @@ def test_new_session_is_unique_and_recorded(tmp_path: Path) -> None:
     assert [entry.id for entry in index.entries("C:/proj")] == [second, first]
 
 
+def test_entries_keep_stable_order_when_activity_changes(tmp_path: Path) -> None:
+    index = SessionIndex(tmp_path / "idx.json")
+    first = index.new_session("C:/proj")
+    second = index.new_session("C:/proj")
+
+    index.record(first, "C:/proj", title="Активный старый чат")
+
+    # Список не переупорядочивается от активности: номера в /chats стабильны.
+    assert [entry.id for entry in index.entries("C:/proj")] == [second, first]
+    # А при запуске открывается последний активный чат.
+    latest = index.latest("C:/proj")
+    assert latest is not None
+    assert latest.id == first
+
+
 def test_record_sets_title_once_and_updates_time(tmp_path: Path) -> None:
     index = SessionIndex(tmp_path / "idx.json")
     session_id = index.new_session("C:/proj")

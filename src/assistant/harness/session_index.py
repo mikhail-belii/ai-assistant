@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
@@ -26,10 +27,6 @@ class SessionEntry:
     created: str = ""
     updated: str = ""
     model: str | None = None
-
-
-def _now() -> str:
-    return datetime.now(UTC).isoformat()
 
 
 def _text(record: dict[str, Any], key: str) -> str:
@@ -91,23 +88,45 @@ class SessionIndex:
     def get(self, session_id: str) -> SessionEntry | None:
         return next((entry for entry in self._entries if entry.id == session_id), None)
 
-    def entries(self, workdir: str) -> list[SessionEntry]:
+    def _sorted(self, workdir: str, key: Callable[[SessionEntry], str]) -> list[SessionEntry]:
         items = [
             (position, entry)
             for position, entry in enumerate(self._entries)
             if entry.workdir == workdir
         ]
         # При совпадении времени (на Windows часы бывают грубее микросекунды)
-        # порядок задаёт вставка: последняя созданная сессия считается новее.
-        items.sort(key=lambda item: (item[1].updated, item[0]), reverse=True)
+        # порядок задаёт вставка.
+        items.sort(key=lambda item: (key(item[1]), item[0]), reverse=True)
         return [entry for _, entry in items]
 
+    def entries(self, workdir: str) -> list[SessionEntry]:
+        """Чаты каталога в стабильном порядке: созданные позже выше.
+
+        Порядок не зависит от активности, поэтому номера в ``/chats`` не
+        меняются после переключения: выбранный чат остаётся на своём месте.
+        """
+        return self._sorted(workdir, lambda entry: entry.created)
+
     def latest(self, workdir: str) -> SessionEntry | None:
-        items = self.entries(workdir)
+        """Последний активный чат каталога — его открываем при запуске."""
+        items = self._sorted(workdir, lambda entry: entry.updated)
         return items[0] if items else None
 
+    def _timestamp(self) -> str:
+        """Строго возрастающая метка времени для порядка активности."""
+        now = datetime.now(UTC)
+        latest = max((entry.updated for entry in self._entries if entry.updated), default="")
+        if latest:
+            try:
+                last = datetime.fromisoformat(latest)
+            except ValueError:
+                return now.isoformat()
+            if now <= last:
+                now = last + timedelta(microseconds=1)
+        return now.isoformat()
+
     def new_session(self, workdir: str, *, title: str = "") -> str:
-        now = _now()
+        now = self._timestamp()
         used = {entry.id for entry in self._entries}
         session_id = uuid4().hex[:8]
         while session_id in used:
@@ -126,7 +145,7 @@ class SessionIndex:
 
     def record(self, session_id: str, workdir: str, *, title: str | None = None) -> None:
         """Отметить активность сессии; заголовок берётся из первого сообщения."""
-        now = _now()
+        now = self._timestamp()
         entry = self.get(session_id)
         if entry is None:
             self._entries.append(
@@ -148,7 +167,7 @@ class SessionIndex:
 
     def set_model(self, session_id: str, workdir: str, model: str | None) -> None:
         """Запомнить выбранную модель сессии, чтобы она пережила перезапуск."""
-        now = _now()
+        now = self._timestamp()
         entry = self.get(session_id)
         if entry is None:
             self._entries.append(

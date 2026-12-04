@@ -1,6 +1,6 @@
 import asyncio
 from pathlib import Path
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramNetworkError
@@ -10,9 +10,20 @@ from pytest import mark
 
 from assistant.app import Plugins, build_runtime
 from assistant.config import Settings
+from assistant.core.contracts import Message as ChatMessage
 from assistant.core.contracts import RiskLevel, RunFinished, Task
+from assistant.core.gateway import GatewayPolicy
+from assistant.core.models import (
+    ModelProfile,
+    ModelRegistry,
+    SecretBox,
+    SqliteProfileStore,
+    generate_secret_key,
+)
 from assistant.core.tools import StaticToolProvider
-from assistant.interfaces.cli import CLI_SESSION_ID
+from assistant.harness import InMemorySessionStore
+from assistant.harness.session_index import SessionIndex
+from assistant.interfaces.cli import CLI_SESSION_ID, console_loop
 from assistant.interfaces.commands import ChatState
 from assistant.interfaces.telegram import TelegramInterface
 from assistant.liquipedia import LiquipediaClient
@@ -233,3 +244,61 @@ async def test_telegram_approval_shows_reason_command_and_owner_buttons(long_com
     assert "\x1b" not in details and '"command":' not in details
     assert "Разрешить это действие?" in sent[-1]
     message.edit_reply_markup.assert_awaited_once_with(reply_markup=None)
+
+
+async def test_chat_switch_is_shared_between_cli_and_telegram(tmp_path: Path) -> None:
+    llm = FakeLLMClient([reply_text("ответ")])
+    registry = ModelRegistry(
+        [ModelProfile(name="local", base_url="http://localhost:4000/v1", model="qwen3:14b")],
+        file_default="local",
+        store=SqliteProfileStore(tmp_path / "models.db", SecretBox(generate_secret_key())),
+        client_factory=lambda profile, key: llm,
+        environ={"LITELLM_API_KEY": "sk-gateway"},
+        gateway=GatewayPolicy("http://localhost:4000/v1"),
+    )
+    store = InMemorySessionStore()
+    settings = Settings.load(
+        None, workdir=tmp_path, data_dir=tmp_path / "data", memory_enabled=False
+    )
+    runtime = await build_runtime(settings, Plugins(models=registry, session_store=store))
+    index = SessionIndex(settings.resolved_data_dir() / "sessions_index.json")
+    first = index.new_session(str(settings.resolved_workdir()), title="Первый")
+    second = index.new_session(str(settings.resolved_workdir()), title="Второй")
+    await store.append(first, [ChatMessage.user("старый контекст")])
+    await store.append(second, [ChatMessage.user("новый контекст")])
+
+    bot = Mock(spec=Bot)
+    bot.send_message = AsyncMock()
+    telegram = TelegramInterface(
+        bot, owner_id=42, console_approval=Mock(), settings=settings, session_index=index
+    )
+    state = ChatState(session_id=first)
+
+    async with runtime:
+        handler = telegram._message_handler(runtime, state)  # pyright: ignore[reportPrivateUsage]
+        incoming = Mock()
+        incoming.chat = Mock(id=42)
+        incoming.text = "/chats 1"
+        incoming.answer = AsyncMock()
+        await handler(incoming)
+
+        assert state.session_id == second
+
+        answers = iter(["вопрос", "/exit"])
+
+        def answer(*_: object) -> str:
+            return next(answers)
+
+        with patch("builtins.input", side_effect=answer):
+            await console_loop(
+                runtime,
+                first,
+                index,
+                settings.resolved_workdir(),
+                settings,
+                state=state,
+            )
+
+    contents = [message.content for message in llm.requests[0].messages]
+    assert "новый контекст" in contents
+    assert "старый контекст" not in contents

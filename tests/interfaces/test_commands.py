@@ -340,6 +340,9 @@ async def test_chats_lists_and_switches_session(tmp_path: Path, state: ChatState
     assert state.session_changed
     assert "Открыт чат" in io.output
 
+    # Переключение не меняет порядок списка: номера остаются стабильными.
+    assert [entry.id for entry in index.entries(str(tmp_path))] == [second, first]
+
     await commands.handle(f"/chats {first}", state, io)
 
     assert state.session_id == first

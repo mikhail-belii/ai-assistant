@@ -112,7 +112,7 @@ def _print_sessions(index: SessionIndex, workdir: Path) -> None:
     if not entries:
         print("Сессий для этого каталога пока нет. Запустите assistant, чтобы начать.")
         return
-    print(f"Сессии для {workdir} (свежие выше):")
+    print(f"Сессии для {workdir} (созданные позже выше):")
     for entry in entries:
         title = entry.title or "(без сообщений)"
         model = entry.model or "-"
@@ -374,13 +374,16 @@ async def run_cli(settings: Settings, options: CliOptions) -> None:
                 await send_text(bot, owner_id, text)
 
             deliveries["telegram"] = ReminderDelivery(f"telegram:{owner_id}", notify_telegram)
-            telegram = TelegramInterface(bot, owner_id, console_approval, settings=settings)
+            telegram = TelegramInterface(
+                bot, owner_id, console_approval, settings=settings, session_index=index
+            )
             runtime = await build_runtime(
                 settings, Plugins(owner_approval=telegram, reminder_deliveries=deliveries)
             )
             session_id = await _prepare_session(index, runtime, workdir, options)
-            async with runtime, telegram.polling(runtime, session_id):
-                await console_loop(runtime, session_id, index, workdir, settings)
+            state = ChatState(session_id=session_id)
+            async with runtime, telegram.polling(runtime, session_id, state=state):
+                await console_loop(runtime, session_id, index, workdir, settings, state=state)
         return
 
     runtime = await build_runtime(
@@ -402,12 +405,14 @@ async def console_loop(
     index: SessionIndex | None = None,
     workdir: Path | None = None,
     settings: Settings | None = None,
+    state: ChatState | None = None,
 ) -> None:
     commands = CommandHandler(runtime, settings=settings, session_index=index, workdir=workdir)
     io = ConsolePrompter()
-    state = ChatState(session_id=session_id)
-    if index is not None:
-        entry = index.get(session_id)
+    if state is None:
+        state = ChatState(session_id=session_id)
+    if state.model is None and index is not None:
+        entry = index.get(state.session_id)
         if entry is not None and entry.model and entry.model in commands.registry.names():
             state.model = entry.model
     renderer = ConsoleRenderer(state.outputs, settings=settings)

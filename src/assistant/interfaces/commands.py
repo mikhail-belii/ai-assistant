@@ -511,7 +511,7 @@ class CommandHandler:
 
         target = argument.strip().lstrip("#")
         if not target:
-            lines = ["Чаты этого каталога (свежие выше):"]
+            lines = ["Чаты этого каталога (созданные позже выше):"]
             for number, entry in enumerate(entries, 1):
                 marker = "*" if entry.id == state.session_id else " "
                 title = entry.title or "(без сообщений)"
