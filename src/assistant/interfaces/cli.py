@@ -403,7 +403,7 @@ async def console_loop(
     workdir: Path | None = None,
     settings: Settings | None = None,
 ) -> None:
-    commands = CommandHandler(runtime, settings=settings)
+    commands = CommandHandler(runtime, settings=settings, session_index=index, workdir=workdir)
     io = ConsolePrompter()
     state = ChatState(session_id=session_id)
     if index is not None:
@@ -443,6 +443,10 @@ async def console_loop(
         if CommandHandler.is_command(text):
             await commands.handle(text, state, io)
             persist_model()
+            if state.session_changed:
+                state.session_changed = False
+                switched = await runtime.load_history(state.session_id)
+                renderer.show_history(switched)
             print()
             continue
 

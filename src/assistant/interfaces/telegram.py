@@ -107,11 +107,18 @@ class TelegramInterface:
     def _message_handler(
         self, runtime: AgentRuntime, state: ChatState
     ) -> Callable[[Message], Coroutine[None, None, None]]:
-        commands = CommandHandler(runtime, local_calendar=False, settings=self.settings)
         index = (
             SessionIndex(self.settings.resolved_data_dir() / "sessions_index.json")
             if self.settings is not None
             else None
+        )
+        workdir = self.settings.resolved_workdir() if self.settings is not None else None
+        commands = CommandHandler(
+            runtime,
+            local_calendar=False,
+            settings=self.settings,
+            session_index=index,
+            workdir=workdir,
         )
         if index is not None:
             entry = index.get(state.session_id)
@@ -132,7 +139,7 @@ class TelegramInterface:
                 elif name == "/help":
                     await message.answer(
                         "Команды Telegram: /start, /help, /models, /model, /check, /new, "
-                        "/usage, /show, /config, /sandbox, /calendar.\n"
+                        "/chats, /usage, /show, /config, /sandbox, /calendar.\n"
                         "Скиллы: /skill <имя> [задача], "
                         "например /skill web-research <запрос>."
                     )
@@ -141,6 +148,7 @@ class TelegramInterface:
                     "/model",
                     "/check",
                     "/new",
+                    "/chats",
                     "/usage",
                     "/skill",
                     "/show",
@@ -154,6 +162,7 @@ class TelegramInterface:
                     await commands.handle(
                         f"{name} {argument}", state, TelegramPrompter(self.bot, chat_id)
                     )
+                    state.session_changed = False
                     if index is not None and self.settings is not None:
                         entry = index.get(state.session_id)
                         current = entry.model if entry is not None else None

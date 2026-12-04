@@ -30,6 +30,7 @@ from assistant.google_calendar import (
     calendar_token_file,
 )
 from assistant.harness import DockerSandbox
+from assistant.harness.session_index import SessionIndex
 from assistant.interfaces.display import OutputCategory, OutputFilter, parse_switch
 from assistant.interfaces.google_calendar_auth import (
     CALENDAR_API_SETUP,
@@ -158,6 +159,7 @@ class ChatState:
     session_id: str
     model: str | None = None
     outputs: OutputFilter = field(default_factory=OutputFilter)
+    session_changed: bool = False
 
 
 class WizardCancelled(Exception):
@@ -174,10 +176,14 @@ class CommandHandler:
         *,
         local_calendar: bool = True,
         settings: Settings | None = None,
+        session_index: SessionIndex | None = None,
+        workdir: Path | None = None,
     ) -> None:
         self._runtime = runtime
         self._local_calendar = local_calendar
         self._settings = settings
+        self._session_index = session_index
+        self._workdir = workdir
         self._commands: dict[str, tuple[Handler, str]] = {
             "/help": (self._help, "список команд"),
             "/models": (self._models, "доступные модели"),
@@ -187,6 +193,7 @@ class CommandHandler:
             "/remove_provider": (self._remove_provider, "удалить добавленную модель"),
             "/check": (self._check, "проверить, что модель отвечает: /check <имя>"),
             "/new": (self._new, "очистить историю этого чата"),
+            "/chats": (self._chats, "чаты каталога: /chats [номер или ID]"),
             "/skill": (self._skill_help, "вызвать скилл: /skill <имя> [задача]"),
             "/logs": (self._logs, "уровень видимости логов: /logs [debug/info/warning/error]"),
             "/config": (
@@ -472,6 +479,61 @@ class CommandHandler:
         self._runtime.forget_calendar_history(state.session_id)
         self._runtime.agent.context.forget(state.session_id)
         await io.say("История этого чата очищена.")
+
+    async def _chats(self, argument: str, state: ChatState, io: Prompter) -> None:
+        catalog = self._session_catalog()
+        if catalog is None:
+            await io.say("Список чатов недоступен: не подключён каталог сессий.")
+            return
+        index, workdir = catalog
+        entries = index.entries(workdir)
+        if not entries:
+            await io.say("Сохранённых чатов пока нет. Напишите сообщение, чтобы начать первый.")
+            return
+
+        target = argument.strip().lstrip("#")
+        if not target:
+            lines = ["Чаты этого каталога (свежие выше):"]
+            for number, entry in enumerate(entries, 1):
+                marker = "*" if entry.id == state.session_id else " "
+                title = entry.title or "(без сообщений)"
+                updated = entry.updated[:16].replace("T", " ")
+                model = entry.model or "-"
+                lines.append(f" {marker}{number:>2}. {entry.id}  {updated}  {model:<14}  {title}")
+            lines.append("Переключиться: /chats <номер или ID>")
+            await io.say("\n".join(lines))
+            return
+
+        entry = next((item for item in entries if item.id == target), None)
+        if entry is None and target.isdigit():
+            number = int(target)
+            if 1 <= number <= len(entries):
+                entry = entries[number - 1]
+        if entry is None:
+            await io.say(f"Чат '{target}' не найден. Список: /chats")
+            return
+        if entry.id == state.session_id:
+            await io.say("Этот чат уже открыт.")
+            return
+
+        history = await self._runtime.load_history(entry.id)
+        state.session_id = entry.id
+        state.model = entry.model if entry.model in self.registry.names() else None
+        state.session_changed = True
+        index.record(entry.id, workdir)
+        title = entry.title or "(без сообщений)"
+        await io.say(f"Открыт чат {entry.id}: {title}. Сообщений в истории: {len(history)}.")
+
+    def _session_catalog(self) -> tuple[SessionIndex, str] | None:
+        index = self._session_index
+        workdir = self._workdir
+        if index is None and self._settings is not None:
+            index = SessionIndex(self._settings.resolved_data_dir() / "sessions_index.json")
+        if workdir is None and self._settings is not None:
+            workdir = self._settings.resolved_workdir()
+        if index is None or workdir is None:
+            return None
+        return index, str(workdir)
 
     async def _logs(self, argument: str, state: ChatState, io: Prompter) -> None:
         level_map: dict[str, int] = {
