@@ -36,7 +36,7 @@ uv run ruff format .   # форматирование
 ## Консольные команды ассистента
 
 `/help`, `/models`, `/model <имя>`, `/default <имя>`, `/add_provider`,
-`/remove_provider <имя>`, `/check [имя]`, `/new`, `/chats [номер|ID]`,
+`/remove_provider <имя>`, `/check [имя]`, `/new`, `/clear`, `/chats [номер|ID]`,
 `/logs [уровень]`, `/skill web-research <запрос>`,
 `/sandbox [<образ>|check|suggest]`, `/exit`.
 

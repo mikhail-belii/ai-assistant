@@ -192,7 +192,8 @@ class CommandHandler:
             "/add_provider": (self._add_provider, "добавить модель (пошаговый мастер)"),
             "/remove_provider": (self._remove_provider, "удалить добавленную модель"),
             "/check": (self._check, "проверить, что модель отвечает: /check <имя>"),
-            "/new": (self._new, "очистить историю этого чата"),
+            "/new": (self._new, "начать новый чат (старый сохраняется)"),
+            "/clear": (self._clear, "очистить историю текущего чата"),
             "/chats": (self._chats, "чаты каталога: /chats [номер или ID]"),
             "/skill": (self._skill_help, "вызвать скилл: /skill <имя> [задача]"),
             "/logs": (self._logs, "уровень видимости логов: /logs [debug/info/warning/error]"),
@@ -475,10 +476,27 @@ class CommandHandler:
         await io.say(("✓ " if report.ok else "✗ ") + report.message)
 
     async def _new(self, argument: str, state: ChatState, io: Prompter) -> None:
+        catalog = self._session_catalog()
+        if catalog is None:
+            # Без каталога сессий сохранять старый чат некуда: очищаем текущий.
+            await self._clear_current(state)
+            await io.say("История этого чата очищена.")
+            return
+        index, workdir = catalog
+        session_id = index.new_session(workdir)
+        state.session_id = session_id
+        state.model = None
+        state.session_changed = True
+        await io.say(f"Начат новый чат {session_id}. Предыдущий сохранён: /chats")
+
+    async def _clear(self, argument: str, state: ChatState, io: Prompter) -> None:
+        await self._clear_current(state)
+        await io.say("История этого чата очищена.")
+
+    async def _clear_current(self, state: ChatState) -> None:
         await self._runtime.sessions.clear(state.session_id)
         self._runtime.forget_calendar_history(state.session_id)
         self._runtime.agent.context.forget(state.session_id)
-        await io.say("История этого чата очищена.")
 
     async def _chats(self, argument: str, state: ChatState, io: Prompter) -> None:
         catalog = self._session_catalog()

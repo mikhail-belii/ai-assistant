@@ -139,7 +139,7 @@ class TelegramInterface:
                 elif name == "/help":
                     await message.answer(
                         "Команды Telegram: /start, /help, /models, /model, /check, /new, "
-                        "/chats, /usage, /show, /config, /sandbox, /calendar.\n"
+                        "/clear, /chats, /usage, /show, /config, /sandbox, /calendar.\n"
                         "Скиллы: /skill <имя> [задача], "
                         "например /skill web-research <запрос>."
                     )
@@ -148,6 +148,7 @@ class TelegramInterface:
                     "/model",
                     "/check",
                     "/new",
+                    "/clear",
                     "/chats",
                     "/usage",
                     "/skill",
@@ -156,7 +157,7 @@ class TelegramInterface:
                     "/sandbox",
                     "/calendar",
                 }:
-                    if name == "/new" and not runtime.is_idle():
+                    if name == "/clear" and not runtime.is_idle():
                         await message.answer("Дождись завершения задач перед очисткой истории.")
                         return
                     await commands.handle(
@@ -176,6 +177,8 @@ class TelegramInterface:
                     await message.answer("Команда недоступна в Telegram. Список команд: /help.")
                 return
 
+            if index is not None and self.settings is not None:
+                index.record(state.session_id, str(self.settings.resolved_workdir()), title=text)
             task = Task(
                 text=text, session_id=state.session_id, model=state.model, interface="telegram"
             )

@@ -291,6 +291,31 @@ async def test_check_and_new(tmp_path: Path, state: ChatState) -> None:
     assert await runtime.sessions.load("chat") == []
 
 
+async def test_new_starts_new_chat_and_keeps_old(tmp_path: Path, state: ChatState) -> None:
+    runtime, _ = await make(tmp_path)
+    data_dir = tmp_path / "data"
+    settings = Settings.load(None, workdir=tmp_path, data_dir=data_dir)
+    index = SessionIndex(data_dir / "sessions_index.json")
+    old = index.new_session(str(tmp_path), title="Старый чат")
+    state.session_id = old
+    await runtime.sessions.append(old, [Message.user("старое сообщение")])
+    commands = CommandHandler(runtime, settings=settings, session_index=index, workdir=tmp_path)
+    io = ScriptedPrompter()
+
+    await commands.handle("/new", state, io)
+
+    assert state.session_id != old
+    assert state.session_changed
+    assert state.model is None
+    assert [entry.id for entry in index.entries(str(tmp_path))] == [state.session_id, old]
+    assert [message.content for message in await runtime.sessions.load(old)] == ["старое сообщение"]
+
+    await commands.handle("/clear", state, io)
+
+    assert await runtime.sessions.load(state.session_id) == []
+    assert [message.content for message in await runtime.sessions.load(old)] == ["старое сообщение"]
+
+
 async def test_chats_lists_and_switches_session(tmp_path: Path, state: ChatState) -> None:
     runtime, _ = await make(tmp_path)
     data_dir = tmp_path / "data"
