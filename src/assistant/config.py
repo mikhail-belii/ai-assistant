@@ -61,6 +61,12 @@ class Settings(BaseSettings):
     reminder_timezone: str = "Asia/Tomsk"
     google_calendar_client_id: str | None = None
     google_calendar_client_secret: SecretStr | None = None
+    github_token: SecretStr | None = None
+    github_repositories: tuple[str, ...] = ()
+    github_write_enabled: bool = False
+    github_code_write_enabled: bool = False
+    github_repository_creation_owner: str | None = None
+    github_workflow_write_enabled: bool = False
     dota2_user_agent: str = ""
     env_file_path: Path | None = None
 

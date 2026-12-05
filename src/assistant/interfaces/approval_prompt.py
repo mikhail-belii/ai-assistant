@@ -3,11 +3,13 @@ from __future__ import annotations
 import json
 from datetime import date, datetime, timedelta
 from textwrap import indent
+from typing import cast
 from unicodedata import category
 
 from pydantic import ValidationError
 
 from assistant.core.contracts import RiskLevel, Task, ToolCall
+from assistant.github_workflows import WORKFLOW_MESSAGE, WORKFLOW_PATH, WorkflowOptions
 from assistant.google_calendar import CalendarRecurrence
 
 _RISK_LABELS = {
@@ -49,13 +51,99 @@ def format_approval(task: Task, call: ToolCall, risk: RiskLevel) -> str:
             explanation += "\n\nИсходное поручение\n" + " ".join(task.text.split())
 
     details: list[str] = []
-    if call.name == "calendar_access":
-        action = "Разрешить доступ к личному календарю для этого запроса"
-        impact = "Выбранная модель получит поручение и данные календаря, нужные для ответа."
+    if call.name in {"calendar_access", "github_access"}:
+        resource = "к личному календарю" if call.name == "calendar_access" else "к GitHub"
+        action = f"Разрешить доступ {resource} для этого запроса"
+        impact = "Выбранная модель получит поручение и данные, нужные для ответа."
         explanation = "Поручение владельца\n" + " ".join(task.text.split())
         details.append(
             f"Модель — {call.arguments['model']}\nСервер модели — {call.arguments['host']}"
         )
+    elif call.name == "github_allow_repository":
+        action = "Разрешить доступ к репозиторию GitHub"
+        impact = (
+            "Ассистент сохранит доступ к этому репозиторию для будущих запросов. "
+            "Операции записи потребуют отдельного подтверждения."
+        )
+        details.append(f"Репозиторий — {call.arguments['repository']}")
+    elif call.name == "github_create_repository":
+        action = "Создать репозиторий GitHub"
+        public = call.arguments.get("visibility") == "public"
+        impact = (
+            "Любой пользователь интернета сможет открыть репозиторий и начальный README."
+            if public
+            else "GitHub создаст закрытый репозиторий с начальным README."
+        )
+        details.extend(
+            [
+                f"Владелец — {call.arguments.get('owner', '')}",
+                f"Имя — {call.arguments.get('name', '')}",
+                "Видимость — публичный" if public else "Видимость — закрытый",
+            ]
+        )
+        if call.arguments.get("description"):
+            details.append(f"Описание — {call.arguments['description']}")
+        impact += " После проверки репозиторий будет добавлен в список разрешённых."
+    elif call.name == "github_publish_workflow":
+        action = "Добавить GitHub Actions в новую ветку"
+        base = str(call.arguments["base"])
+        workflow = WorkflowOptions.model_validate(call.arguments["workflow"])
+        trigger = (
+            f"после включения файла в основную ветку — вручную или при push в {base}"
+            if workflow.trigger == "default-branch-push"
+            else "вручную после включения файла в основную ветку"
+        )
+        impact = (
+            "Создание ветки может запустить уже настроенные автоматизации GitHub. "
+            "Новый workflow выполняет выбранные команды проекта на раннере GitHub."
+        )
+        details.extend(
+            [
+                f"Репозиторий — {call.arguments['repository']}",
+                f"Основная ветка — {base}",
+                f"Исходный коммит — {call.arguments['base_sha']}",
+                f"Новая ветка — {call.arguments['branch']}",
+                f"Запуск — {trigger}",
+                f"Сообщение коммита — {WORKFLOW_MESSAGE}",
+                f"Файл {WORKFLOW_PATH}\n" + indent(workflow.render(base), "    "),
+            ]
+        )
+    elif call.name == "github_publish_commit":
+        action = "Создать коммит и опубликовать новую ветку в GitHub"
+        impact = "Создание ветки может запустить уже настроенные автоматизации GitHub."
+        details.extend(
+            [
+                f"Репозиторий — {call.arguments.get('repository', '')}",
+                f"Исходная ветка — {call.arguments.get('base', '')}",
+                f"Исходный коммит — {call.arguments.get('base_sha', '')}",
+                f"Новая ветка — {call.arguments.get('branch', '')}",
+                f"Сообщение коммита — {call.arguments.get('message', '')}",
+            ]
+        )
+        files = call.arguments.get("files")
+        if isinstance(files, list):
+            for file in cast(list[dict[str, str]], files):
+                details.append(f"Файл {file['path']}\n" + indent(_visible(file["content"]), "    "))
+    elif call.name in {"github_create_issue", "github_create_pull", "github_create_draft_pull"}:
+        action = {
+            "github_create_issue": "Создать issue",
+            "github_create_pull": "Открыть pull request для ревью",
+            "github_create_draft_pull": "Открыть черновик pull request",
+        }[call.name]
+        impact = "Запись будет видна пользователям с доступом к этому репозиторию."
+        details.extend(
+            [
+                f"Репозиторий — {call.arguments.get('repository', '')}",
+                f"Заголовок — {call.arguments.get('title', '')}",
+            ]
+        )
+        if call.name != "github_create_issue":
+            details.append(
+                f"Из ветки {call.arguments.get('head', '')} в {call.arguments.get('base', '')}"
+            )
+        body = call.arguments.get("body")
+        if isinstance(body, str) and body:
+            details.append("Текст публикации\n" + indent(_visible(body), "    "))
     elif call.name == "run_command":
         action = "Выполнить команду в корне проекта"
         impact = (

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from fnmatch import fnmatch
-from pathlib import Path
+from pathlib import Path, PurePath
 
 from pydantic import BaseModel, Field
 
 from assistant.core.contracts import Tool, ToolContext, ToolError, ToolResult
+from assistant.github_repositories import GITHUB_REPOSITORIES_DB
 
 SECRET_PATTERNS = (
     ".env",
@@ -31,7 +32,7 @@ HIDDEN_DIRS = frozenset(
 HIDDEN_SUFFIXES = (".egg-info", ".pyc")
 
 
-def is_secret(path: Path) -> bool:
+def is_secret(path: PurePath) -> bool:
     name = path.name.lower()
     if name in SECRET_EXCEPTIONS:
         return False
@@ -70,6 +71,7 @@ def _deny_app_data(target: Path, workdir: Path, data_dir: Path | None) -> None:
             "models.db",
             "usage.db",
             "reminders.db",
+            GITHUB_REPOSITORIES_DB,
         }
     if target.is_relative_to(default_data) or in_configured:
         raise ToolError("Доступ инструментов к локальным данным и истории ассистента запрещён.")

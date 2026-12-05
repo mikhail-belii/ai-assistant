@@ -98,6 +98,8 @@ class Agent:
         response_filter: Callable[[str, set[str]], str] | None = None,
         calendar_tools: frozenset[str] = frozenset(),
         calendar_prompt: Callable[[], str] | None = None,
+        github_tools: frozenset[str] = frozenset(),
+        github_prompt: Callable[[], str] | None = None,
     ) -> None:
         if models is None and (llm is None or settings is None):
             raise ValueError("Агенту нужен либо реестр моделей (models), либо llm и settings")
@@ -115,8 +117,9 @@ class Agent:
         self._memory_store = memory_store
         self._initial_tool_call = initial_tool_call
         self._response_filter = response_filter
-        self._calendar_tools = calendar_tools
-        self._calendar_prompt = calendar_prompt
+        self._private_tools = {"calendar": calendar_tools, "github": github_tools}
+        self._restricted_tools = calendar_tools | github_tools
+        self._private_prompts = {"calendar": calendar_prompt, "github": github_prompt}
 
     @property
     def tools(self) -> ToolRegistry:
@@ -144,12 +147,21 @@ class Agent:
     ) -> AsyncGenerator[AgentEvent]:
         control = control or RunControl()
         tracer = trace.get_tracer(__name__)
+        integration = task.private_integration
+        private = integration is not None
+        scope_tools = self._private_tools[integration] if integration is not None else None
+
+        def tool_allowed(name: str) -> bool:
+            if scope_tools is not None:
+                return name in scope_tools
+            return name not in self._restricted_tools
+
         with bind_task_context(
             task_id=task.id,
             session_id=task.session_id,
             source=task.source,
             interface=task.interface,
-            private=task.private_calendar,
+            private=private,
         ):
             run_span = tracer.start_span(
                 "assistant.run",
@@ -172,16 +184,17 @@ class Agent:
                     yield RunFailed(task_id=task.id, error=str(e), steps=0, usage=Usage())
                     return
 
-                available = [
-                    spec
-                    for spec in self._tools.specs()
-                    if (spec.name in self._calendar_tools) == task.private_calendar
-                ]
-                if task.private_calendar:
+                available = [spec for spec in self._tools.specs() if tool_allowed(spec.name)]
+                if integration is not None:
+                    resource = "календарю" if integration == "calendar" else "GitHub"
                     if task.source != "owner" or not available:
                         yield RunFinished(
                             task_id=task.id,
-                            answer="Личный календарь доступен владельцу после подключения.",
+                            answer=(
+                                "Личный календарь доступен владельцу после подключения."
+                                if integration == "calendar"
+                                else "Настройте GitHub. Состояние — /github status."
+                            ),
                             stop_reason="completed",
                             steps=0,
                             usage=Usage(),
@@ -197,7 +210,7 @@ class Agent:
                     }:
                         yield RunFinished(
                             task_id=task.id,
-                            answer="Для календаря выберите модель с HTTPS или локальную модель.",
+                            answer="Для доступа выберите модель с HTTPS или локальную модель.",
                             stop_reason="completed",
                             steps=0,
                             usage=Usage(),
@@ -205,8 +218,8 @@ class Agent:
                         )
                         return
                     access = ToolCall(
-                        id=f"{task.id}-calendar",
-                        name="calendar_access",
+                        id=f"{task.id}-{integration}",
+                        name=f"{integration}_access",
                         arguments={"model": model.name, "host": hostname},
                     )
                     yield ApprovalRequested(
@@ -237,7 +250,7 @@ class Agent:
                     if not decision.approved:
                         yield RunFinished(
                             task_id=task.id,
-                            answer="Доступ к календарю отклонён.",
+                            answer=f"Доступ к {resource} отклонён.",
                             stop_reason="completed",
                             steps=0,
                             usage=Usage(),
@@ -249,15 +262,14 @@ class Agent:
                     trace.use_span(run_span, end_on_exit=False),
                     tracer.start_as_current_span("assistant.context.build"),
                 ):
+                    prompt = self._private_prompts[integration] if integration else None
                     system_prompt = (
-                        self._calendar_prompt()
-                        if task.private_calendar and self._calendar_prompt is not None
+                        prompt()
+                        if prompt is not None
                         else await self._context.build_system_prompt(self._system_prompt, task)
                     )
                     memory_context = (
-                        ""
-                        if task.private_calendar
-                        else await self._context.build_memory_context(task)
+                        "" if private else await self._context.build_memory_context(task)
                     )
                 yield RunStarted(
                     task_id=task.id,
@@ -285,13 +297,11 @@ class Agent:
                     overhead += estimate_tokens([Message.system(memory_context)])
                 summary_state = (
                     SummaryState()
-                    if task.private_calendar
+                    if private
                     else self._context.initial_state(task.session_id, history)
                 )
                 summarizer = (
-                    self._make_summarizer(model)
-                    if self._summarize and not task.private_calendar
-                    else None
+                    self._make_summarizer(model) if self._summarize and not private else None
                 )
                 usage = Usage()
                 step = 0
@@ -299,7 +309,7 @@ class Agent:
                 update_task_context(provider=provider)
                 initial_call = (
                     self._initial_tool_call(task)
-                    if self._initial_tool_call and not task.private_calendar
+                    if self._initial_tool_call and not private
                     else None
                 )
                 used_tools: set[str] = {initial_call.name} if initial_call else set()
@@ -436,8 +446,8 @@ class Agent:
                                     yield RunFailed(
                                         task_id=task.id,
                                         error=(
-                                            "Выбранная модель не обработала запрос к календарю."
-                                            if task.private_calendar
+                                            "Выбранная модель не обработала приватный запрос."
+                                            if private
                                             else f"{type(llm_error).__name__}: {llm_error}"
                                         ),
                                         steps=step,
@@ -452,7 +462,7 @@ class Agent:
                                 )
                                 reply = response.message
                                 reasoning = response.reasoning
-                                if self._response_filter is not None and not task.private_calendar:
+                                if self._response_filter is not None and not private:
                                     used_tools.update(call.name for call in reply.tool_calls)
                                     reply = reply.model_copy(
                                         update={
@@ -494,20 +504,19 @@ class Agent:
                             calls = list(reply.tool_calls)
                             risks: dict[str, str] = {}
                             for index, call in enumerate(calls):
-                                if (call.name in self._calendar_tools) != task.private_calendar:
+                                if not tool_allowed(call.name):
                                     reason = (
-                                        "В этой задаче разрешены только инструменты календаря."
-                                        if task.private_calendar
-                                        else "Доступ к личному календарю требует /calendar ask."
+                                        "В приватной задаче разрешены только инструменты "
+                                        "выбранной интеграции."
+                                        if private
+                                        else "Используйте /calendar ask или /github ask."
                                     )
                                     refused[index] = ToolResult.error(reason)
                                     continue
                                 tool = self._tools.get(call.name)
                                 risk = tool.risk if tool is not None else None
-                                calendar_write = (
-                                    task.private_calendar and risk == RiskLevel.DANGEROUS
-                                )
-                                if calendar_write:
+                                private_write = private and risk == RiskLevel.DANGEROUS
+                                if private_write:
                                     args = self._tools.validate_arguments(call)
                                     if isinstance(args, ToolResult):
                                         refused[index] = args
@@ -531,7 +540,7 @@ class Agent:
                                     )
                                     with trace.use_span(approval_span, end_on_exit=False):
                                         verdict = self._gate.evaluate(
-                                            task, call, risk, require_approval=calendar_write
+                                            task, call, risk, require_approval=private_write
                                         )
                                     approval_span.set_attribute(
                                         "assistant.approval.decided_by", "policy"
@@ -649,7 +658,7 @@ class Agent:
                         new_messages=repair_history(new_messages),
                     )
                 finally:
-                    if not task.private_calendar:
+                    if not private:
                         self._context.remember(task.session_id, summary_state, messages)
             finally:
                 run_span.end()
@@ -700,7 +709,7 @@ class Agent:
         refused: ToolResult | None,
         risk: str | None = None,
     ) -> tuple[ToolResult, int]:
-        if ctx.task.private_calendar and refused is not None:
+        if ctx.task.private_integration is not None and refused is not None:
             return refused, 0
         attributes: dict[str, AttributeValue] = {"assistant.tool.name": call.name}
         if risk:
