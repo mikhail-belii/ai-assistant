@@ -9,7 +9,7 @@ from urllib.parse import parse_qsl, unquote, urlsplit
 from assistant.liquipedia import DOTA2_TOOLS
 
 WebProfile = Literal["protected", "adult"]
-WEB_TOOLS = frozenset({"web_search", "web_read"})
+WEB_TOOLS = frozenset({"web_search", "web_read", "marketplace_search"})
 BLOCKED_QUERY = "Запрос остановлен настройками безопасности веб-поиска."
 HIDDEN_SOURCE = "Источник скрыт настройками безопасности веб-поиска."
 HIDDEN_ANSWER = "Часть ответа скрыта настройками безопасности веб-поиска."

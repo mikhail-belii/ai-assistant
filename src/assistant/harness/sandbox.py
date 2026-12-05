@@ -29,13 +29,19 @@ class LocalSandbox:
 
     async def run(self, command: str, timeout_s: float | None = None) -> CommandResult:
         timeout = timeout_s or self._default_timeout_s
+        env = {
+            key: value
+            for key, value in os.environ.items()
+            if key.upper() != "ASSISTANT_GITHUB_TOKEN"
+        }
+        env.update(_CHILD_ENV_OVERRIDES)
         process = await asyncio.create_subprocess_shell(
             command,
             cwd=self._workdir,
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env={**os.environ, **_CHILD_ENV_OVERRIDES},
+            env=env,
             start_new_session=not _IS_WINDOWS,
         )
         try:

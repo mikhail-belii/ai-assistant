@@ -2,6 +2,8 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 from assistant.core.contracts import Task, ToolContext
 from assistant.core.tools import ToolRegistry
 from assistant.harness import LocalSandbox
@@ -79,3 +81,14 @@ async def test_child_python_writes_utf8(tmp_path: Path) -> None:
     result = await sandbox.run(f"{PY} -c \"print('привет, мир')\"")
 
     assert result.stdout.strip() == "привет, мир"
+
+
+async def test_local_commands_do_not_inherit_github_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("ASSISTANT_GITHUB_TOKEN", "test-value")
+    sandbox = LocalSandbox(tmp_path)
+    result = await sandbox.run(
+        f'''{PY} -c "import os; print('ASSISTANT_GITHUB_TOKEN' in os.environ)"'''
+    )
+    assert result.exit_code == 0 and result.stdout.strip() == "False"

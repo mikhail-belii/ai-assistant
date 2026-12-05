@@ -22,6 +22,7 @@
 | Планирование/очередь задач | `src/assistant/core/runtime/runtime.py` | `core.agent`, `core.contracts.sessions` |
 | Напоминания и каналы доставки | `src/assistant/reminders.py`, `src/assistant/tools_builtin/reminders.py` | `core.runtime`, `app.bootstrap`, `interfaces.cli`, `Task.interface` |
 | Google Calendar | `src/assistant/google_calendar.py`, `src/assistant/tools_builtin/calendar.py` | `app.bootstrap`, `interfaces.google_calendar_auth`, `interfaces.approval_prompt` |
+| GitHub | `src/assistant/github.py`, `src/assistant/tools_builtin/github.py` | `app.bootstrap`, `integration_privacy.py`, `interfaces.commands`, `interfaces.approval_prompt` |
 | Расписание и турниры Dota 2 | `src/assistant/liquipedia.py`, `src/assistant/tools_builtin/dota2.py` | `app.bootstrap`, `core.runtime`, `tools_builtin.web_safety` |
 | Контекст/системный промпт/пересказ | `src/assistant/core/context/{manager,contributors,summarizer,tokens}.py` | `core.contracts.context`, `skills.catalog`, `memory.store` |
 | Модели и провайдеры | `src/assistant/core/models/{profiles,registry,stores,secrets,validation,embedders}.py`, `models.toml` | `core.llm`, `config` |
@@ -33,6 +34,7 @@
 | Команды оболочки/песочница | `src/assistant/tools_builtin/shell.py`, `harness/sandbox.py` | `core.contracts.sandbox` |
 | Память (ChromaDB) | `src/assistant/memory/{store,embedder}.py`, `tools_builtin/memory.py` | `core.contracts.context`, `embeddings.toml` |
 | Веб-поиск/чтение страниц | `src/assistant/tools_builtin/{web,web_pages,web_safety}.py` | `core.contracts.tools`, `skills/invocation.py` |
+| Поиск товаров | `src/assistant/tools_builtin/{marketplace,marketplace_pages,marketplace_evidence}.py` | `app.bootstrap`, `tools_builtin/{web,web_pages,web_safety}.py` |
 | Скиллы | `src/assistant/skills/{catalog,invocation}.py`, `skills/*/SKILL.md` | `core.context.contributors` |
 | Подтверждения/политики | `src/assistant/harness/{approvals,policy}.py` | `core.contracts.approvals`, `core.agent.loop` |
 | История сессий | `src/assistant/harness/sessions.py` | `core.contracts.sessions` |

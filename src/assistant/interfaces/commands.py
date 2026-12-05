@@ -23,6 +23,7 @@ from assistant.core.models import (
 )
 from assistant.core.runtime import AgentRuntime
 from assistant.env_file import ConfigWriteError, write_env_values
+from assistant.github import explicit_github_question
 from assistant.google_calendar import (
     CalendarCredentials,
     CalendarError,
@@ -42,6 +43,7 @@ from assistant.interfaces.google_calendar_auth import (
 )
 from assistant.observability.usage import get_usage_store
 from assistant.skills.invocation import skill_request, web_research_query
+from assistant.tools_builtin.github import CreateGitHubRepositoryTool
 
 DEFAULT_BASE_URL = "http://localhost:11434/v1"
 DEFAULT_CONTEXT_WINDOW = 8192
@@ -200,6 +202,10 @@ class CommandHandler:
                 self._calendar,
                 "подключение Google Calendar: /calendar [status|connect|disconnect]",
             ),
+            "/github": (
+                self._github,
+                "режим доступа и запросы GitHub: /github [status|ask <вопрос>]",
+            ),
         }
 
     @property
@@ -208,7 +214,10 @@ class CommandHandler:
 
     @staticmethod
     def is_command(text: str) -> bool:
-        if explicit_calendar_question(text) is not None:
+        if (
+            explicit_calendar_question(text) is not None
+            or explicit_github_question(text) is not None
+        ):
             return False
         request = skill_request(text)
         if request and request[0] and request[0] != "web-research":
@@ -334,6 +343,33 @@ class CommandHandler:
             "Использование: /skill <имя> [задача]. Для web-research нужен запрос до 400 символов."
         )
 
+    async def _github(self, argument: str, state: ChatState, io: Prompter) -> None:
+        if argument.lower() not in {"", "status"}:
+            await io.say("Команды GitHub — /github status и /github ask <вопрос>.")
+            return
+        tools = self._runtime.agent.tools
+        if tools.get("github_list_repositories") is None:
+            await io.say(
+                "Для подключения GitHub укажите ASSISTANT_GITHUB_TOKEN "
+                "в локальном .env и перезапустите ассистента."
+            )
+            return
+        mode = (
+            "чтение и запись после подтверждения"
+            if tools.get("github_create_issue") is not None
+            else "чтение"
+        )
+        if tools.get("github_publish_commit") is not None:
+            mode += ", публикация коммитов в новых ветках после подтверждения"
+        repository_tool = tools.get("github_create_repository")
+        if isinstance(repository_tool, CreateGitHubRepositoryTool):
+            mode += ", создание репозиториев после подтверждения"
+        if tools.get("github_publish_workflow") is not None:
+            mode += ", публикация CI после подтверждения"
+        await io.say(
+            f"GitHub MCP настроен. Режим — {mode}. Команда запроса — /github ask <вопрос>."
+        )
+
     async def _calendar(self, argument: str, state: ChatState, io: Prompter) -> None:
         calendar = self._runtime.calendar
         if calendar is None:
@@ -390,7 +426,7 @@ class CommandHandler:
                     )
                 credentials.save(refresh_token)
                 calendar.activate(GoogleCalendar(credentials))
-                self._runtime.forget_calendar_history()
+                self._runtime.forget_private_history(integration="calendar")
                 await io.say("Google Calendar подключён. Попробуйте спросить, что у вас завтра.")
             else:
                 if not calendar_token_file(calendar.settings).is_file():
@@ -412,7 +448,7 @@ class CommandHandler:
                 finally:
                     if previous is not None and credentials.token_file.is_file():
                         calendar.activate(previous)
-                self._runtime.forget_calendar_history()
+                self._runtime.forget_private_history(integration="calendar")
                 await io.say("Доступ к Google Calendar отозван.")
         except CalendarError as exc:
             await io.say(str(exc))
@@ -469,7 +505,7 @@ class CommandHandler:
 
     async def _new(self, argument: str, state: ChatState, io: Prompter) -> None:
         await self._runtime.sessions.clear(state.session_id)
-        self._runtime.forget_calendar_history(state.session_id)
+        self._runtime.forget_private_history(session_id=state.session_id)
         self._runtime.agent.context.forget(state.session_id)
         await io.say("История этого чата очищена.")
 

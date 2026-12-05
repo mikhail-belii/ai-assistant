@@ -125,11 +125,19 @@
 | `forget` | `memory.py` | SAFE | удалить записи по тексту |
 | `clear_all` | `memory.py` | DANGEROUS | очистить всю память (подтверждение фразой) |
 | `web_search` | `web.py` | SAFE | поиск через Brave и Tavily при наличии ключей, резерв Bing RSS и Mwmbl, чтение верхних ссылок |
+| `marketplace_search` | `marketplace.py`, `marketplace_pages.py`, `marketplace_evidence.py` | SAFE | поиск по названию или артикулу, цены, рейтинг продавца, отметки оригинальности и сигналы из отзывов |
 | `web_read` | `web.py` | SAFE | чтение страниц, извлечение фрагментов |
 | `create_reminder`, `cancel_reminder` | `reminders.py` | WRITE | поставить или отменить напоминание владельца. При создании возвращает текст подтверждения для владельца |
 | `list_reminders` | `reminders.py` | SAFE | получить активные напоминания владельца |
 | `calendar_list_events`, `calendar_find_free_time`, `calendar_get_series` | `calendar.py` | SAFE | расписание, свободные интервалы и проверка серии владельца |
 | `calendar_create_event`, `calendar_cancel_event` | `calendar.py` | DANGEROUS | создание события или серии, отмена одного события или всей серии |
+| `github_list_repositories`, `github_list_items`, `github_get_item`, `github_list_runs` | `github.py` | SAFE | доступные репозитории, задачи, PR и запуски Actions |
+| `github_allow_repository` | `github.py` | DANGEROUS | сохранить подтверждённый доступ к репозиторию |
+| `github_create_issue`, `github_create_pull`, `github_create_draft_pull` | `github.py` | DANGEROUS | подтверждаемая запись при включённом режиме |
+| `github_list_files`, `github_read_file` | `github.py` | SAFE | дерево ветки и текстовые файлы из зафиксированного коммита |
+| `github_publish_commit` | `github.py` | DANGEROUS | публикация подтверждённого коммита в новой ветке |
+| `github_create_repository` | `github.py` | DANGEROUS | личный или организационный репозиторий у настроенного владельца |
+| `github_publish_workflow` | `github.py` | DANGEROUS | публикация нового CI из шаблона Python/uv |
 | `search_dota2_entities`, `get_dota2_tournament`, `list_dota2_matches` | `dota2.py` | SAFE | поиск турнира или команды, детали турнира и матчи через Liquipedia MCP |
 | — | `web_pages.py` | — | `read_page`, `WebPage`, HTML-парсер, SSRF-защита |
 | — | `web_safety.py` | — | `WebSafetyPolicy`: профили, домены, скрытие секретов |
@@ -143,8 +151,31 @@
 
 ## calendar_privacy.py
 
-Распознаёт запросы календаря, фильтрует старые календарные реплики при
-чтении истории и хранит недавние приватные обращения в памяти.
+Распознаёт запросы календаря и фильтрует старые календарные реплики при
+чтении истории. `integration_privacy.py` хранит недавние приватные обращения
+для выбранной интеграции и профиля модели.
+
+## github.py
+
+`GitHubClient` обращается к GitHub MCP, проверяет репозиторий по локальному
+списку и сводит ответ к данным, нужным для задачи. Для записей отдельно хранит
+результат issue или PR в рамках задачи, чтобы повтор того же вызова не создавал
+дубликат.
+
+## github_repositories.py
+
+`GitHubRepositoryStore` хранит подтверждённые разрешения в локальной SQLite.
+GitHub-клиент объединяет их с неизменяемым начальным списком из конфигурации.
+
+## github_mcp.py
+
+`GitHubMcpClient` подключается к официальному серверу через Streamable HTTP.
+Предоставляет клиенту GitHub ограниченный набор MCP-операций для чтения и записи.
+
+## github_workflows.py
+
+`WorkflowOptions` собирает ограниченный шаблон CI. Подтверждение и клиент
+используют один рендерер YAML. Доступны pytest, Ruff и сборка через uv.
 
 ## liquipedia.py
 

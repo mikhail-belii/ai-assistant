@@ -2,10 +2,9 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass, field
-from time import monotonic
 
 from assistant.core.contracts import Message
+from assistant.integration_privacy import explicit_question
 
 CALENDAR_TOOLS = frozenset(
     {
@@ -30,16 +29,10 @@ _FOLLOWUP = re.compile(
     re.I,
 )
 _REMINDER = re.compile(r"\b(?:напомни\w*|напоминани\w*)\b", re.I)
-_LIFETIME = 15 * 60
-_TURNS = 3
 
 
 def explicit_calendar_question(text: str) -> str | None:
-    parts = text.strip().split(maxsplit=2)
-    if len(parts) == 3 and parts[0].split("@", 1)[0].lower() == "/calendar":
-        if parts[1].lower() == "ask":
-            return parts[2]
-    return None
+    return explicit_question(text, "/calendar")
 
 
 def calendar_intent(text: str, *, followup: bool) -> bool:
@@ -66,24 +59,3 @@ def without_calendar_turns(messages: Sequence[Message]) -> list[Message]:
 def _append_regular_turn(visible: list[Message], turn: list[Message]) -> None:
     if not any(call.name in CALENDAR_TOOLS for message in turn for call in message.tool_calls):
         visible.extend(turn)
-
-
-type CalendarModel = tuple[str, str, str]
-
-
-@dataclass
-class CalendarHistory:
-    model: CalendarModel
-    turns: list[list[Message]] = field(default_factory=list[list[Message]])
-    expires_at: float = 0
-
-    @property
-    def expired(self) -> bool:
-        return monotonic() >= self.expires_at
-
-    def messages(self) -> list[Message]:
-        return [message for turn in self.turns for message in turn]
-
-    def append(self, messages: list[Message]) -> None:
-        self.turns = [*self.turns[-(_TURNS - 1) :], messages]
-        self.expires_at = monotonic() + _LIFETIME

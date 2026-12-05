@@ -132,7 +132,7 @@ class TelegramInterface:
                 elif name == "/help":
                     await message.answer(
                         "Команды Telegram: /start, /help, /models, /model, /check, /new, "
-                        "/usage, /show, /config, /sandbox, /calendar.\n"
+                        "/usage, /show, /config, /sandbox, /calendar, /github.\n"
                         "Скиллы: /skill <имя> [задача], "
                         "например /skill web-research <запрос>."
                     )
@@ -147,6 +147,7 @@ class TelegramInterface:
                     "/config",
                     "/sandbox",
                     "/calendar",
+                    "/github",
                 }:
                     if name == "/new" and not runtime.is_idle():
                         await message.answer("Дождись завершения задач перед очисткой истории.")
@@ -183,7 +184,7 @@ class TelegramInterface:
                         self.bot,
                         chat_id,
                         result.answer or "Задача завершена.",
-                        private=handle.task.private_calendar,
+                        private=handle.task.private_integration is not None,
                     )
             finally:
                 self._chats.pop(task.id, None)
@@ -216,10 +217,10 @@ class TelegramInterface:
                     self.bot,
                     chat_id,
                     f"Запрос {key[:8]}\n\n{details}",
-                    private=task.private_calendar,
+                    private=task.private_integration is not None,
                 )
                 prompt = f"{question} Запрос {key[:8]}"
-            if task.private_calendar:
+            if task.private_integration is not None:
                 message = await self.bot.send_message(
                     chat_id,
                     prompt,
