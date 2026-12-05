@@ -15,7 +15,12 @@ from assistant.harness import Policy, PolicySet
 from assistant.testing import FakeLLMClient, call, reply_text, reply_tool_calls
 from assistant.tools_builtin import marketplace, web
 from assistant.tools_builtin.marketplace import MarketplaceSearchArgs, MarketplaceSearchTool
-from assistant.tools_builtin.marketplace_pages import indexed_product, product_link, read_product
+from assistant.tools_builtin.marketplace_pages import (
+    article_url,
+    indexed_product,
+    product_link,
+    read_product,
+)
 from assistant.tools_builtin.web_pages import PageError, WebDocument
 from assistant.tools_builtin.web_safety import DEFAULT_WEB_SAFETY, WebSafetyPolicy
 
@@ -126,6 +131,10 @@ async def test_marketplace_search_uses_three_sites_from_agent(
         loaded.append(url)
         if url == OZON:
             raise PageError("Источник недоступен")
+        if url == f"{MARKET}/reviews/":
+            return WebDocument(
+                url, '<p itemprop="reviewBody">Мне прислали подделку.</p>', "text/html"
+            )
         amount = "55000" if url == WB else "51000"
         ratings = {"reviewCount": 85} if url == WB else {"ratingCount": 94}
         product = {
@@ -155,7 +164,7 @@ async def test_marketplace_search_uses_three_sites_from_agent(
         "ozon.ru/product/",
         "market.yandex.ru",
     }
-    assert sorted(loaded) == sorted([WB, OZON, MARKET])
+    assert sorted(loaded) == sorted([WB, OZON, MARKET, f"{MARKET}/reviews/"])
     payload: dict[str, Any] = json.loads(
         next(msg.content for msg in llm.requests[1].messages if msg.role == "tool")
     )
@@ -163,6 +172,12 @@ async def test_marketplace_search_uses_three_sites_from_agent(
     assert [card["url"] for card in cards] == [MARKET, WB, OZON]
     assert cards[0]["price"] == {"amount": "51000", "currency": "RUB", "kind": "offer"}
     assert cards[0]["reviews"] is None and cards[0]["ratings"] == 94
+    assert cards[0]["authenticity_reviews"] == {
+        "inspected": 1,
+        "complaints": 1,
+        "positive_mentions": 0,
+        "url": f"{MARKET}/reviews/",
+    }
     assert cards[1]["reviews"] == 85 and cards[1]["reviews_source"] == "page"
     assert cards[2]["price"]["kind"] == "search_result"
     assert cards[2]["reviews"] == 170 and cards[2]["reviews_source"] == "search_result"
@@ -223,3 +238,174 @@ async def test_marketplace_passes_domain_filter_to_tavily(
         "currency": "RUB",
         "kind": "search_result",
     }
+
+
+@pytest.mark.parametrize(
+    ("market", "article", "expected", "badge"),
+    [
+        ("wildberries", "12345", WB, "Оригинал"),
+        ("ozon", "54321", OZON, "Бренд проверен"),
+        ("yandex_market", "10101", MARKET, "Оригинал"),
+    ],
+)
+async def test_article_lookup_reads_the_official_card_before_search_indexes(
+    market: marketplace.MarketName,
+    article: str,
+    expected: str,
+    badge: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    start = article_url(market, article)
+    loaded: list[str] = []
+
+    async def fetch(
+        url: str,
+        safety: WebSafetyPolicy,
+        *,
+        accepts: Callable[[str], bool] | None = None,
+    ) -> WebDocument:
+        _ = safety
+        loaded.append(url)
+        assert (
+            accepts is not None and accepts(url) and not accepts("https://example.com/card/10101")
+        )
+        if market == "yandex_market" and url == start:
+            return WebDocument(url, f'<a href="{expected}">Карточка</a>', "text/html")
+        assert accepts(expected)
+        product = {
+            "@type": "Product",
+            "name": TITLE,
+            "url": expected,
+            "offers": {
+                "@type": "Offer",
+                "price": "48000",
+                "priceCurrency": "RUB",
+                "seller": {
+                    "name": "Телефон Store",
+                    "aggregateRating": {"ratingValue": "4.7", "ratingCount": "105"},
+                },
+            },
+            "aggregateRating": {"ratingValue": 5, "reviewCount": 92},
+            "review": [
+                {"@type": "Review", "reviewBody": "Пришла подделка."},
+                {"@type": "Review", "reviewBody": "Проверил: товар оригинальный."},
+                {"@type": "Review", "reviewBody": "Это не подделка, мне понравилось."},
+            ],
+        }
+        html = _json_ld(product) + f'<span data-testid="original-badge">{badge}</span>'
+        return WebDocument(expected, html, "text/html")
+
+    async def unexpected_search(*args: object, **kwargs: object) -> None:
+        pytest.fail("Карточка подтвердилась на площадке, поисковик не нужен")
+
+    monkeypatch.setattr(marketplace, "fetch_document", fetch)
+    monkeypatch.setattr(web.WebSearchTool, "discover", unexpected_search)
+    tool = MarketplaceSearchTool(web.WebSearchTool(), DEFAULT_WEB_SAFETY)
+    args = MarketplaceSearchArgs(article=article, marketplaces=[market])
+    data = await tool.run(args, ToolContext(task=Task(text="Найди по артикулу"), workdir=tmp_path))
+    assert loaded == ([start, expected] if market == "yandex_market" else [start])
+    assert not data.is_error
+    card = json.loads(data.content)["cards"][0]
+    assert card["url"] == expected and card["article"] == article
+    assert card["marketplace_badge"] == badge
+    assert card["seller"] == "Телефон Store"
+    assert card["seller_rating"] == {"value": "4.7", "scale": "5", "ratings": 105}
+    assert card["authenticity_reviews"] == {
+        "inspected": 3,
+        "complaints": 1,
+        "positive_mentions": 1,
+        "url": expected,
+    }
+
+
+def test_originality_does_not_use_titles_reviews_or_other_sellers_as_badges() -> None:
+    link = product_link("ozon", OZON)
+    assert link is not None
+    product = {
+        "@type": "Product",
+        "name": "Оригинал в заголовке",
+        "url": OZON,
+        "aggregateRating": {"ratingValue": "5"},
+        "offers": [
+            {"price": "50000", "priceCurrency": "RUB", "seller": {"name": "Store 1"}},
+            {
+                "price": "55000",
+                "priceCurrency": "RUB",
+                "seller": {"aggregateRating": {"ratingValue": "4.8"}},
+            },
+        ],
+    }
+    html = (
+        _json_ld(product)
+        + '<p itemprop="reviewBody"><span class="original-badge">Оригинал</span></p>'
+        + '<div data-widget="recommendations"><span class="original-badge">Оригинал</span></div>'
+        + '<div data-widget="webCurrentSeller">Рейтинг продавца: 4,9 из 5</div>'
+    )
+    details = read_product(html, link)
+    assert details is not None and details.badge is None
+    assert details.seller == "Store 1" and details.seller_rating is None
+
+    one_offer = _json_ld({**product, "offers": {"price": "50000", "priceCurrency": "RUB"}})
+    labelled = read_product(
+        one_offer + '<div data-widget="webCurrentSeller">Рейтинг продавца: 4,9 из 5</div>',
+        link,
+    )
+    assert labelled is not None and labelled.seller_rating is not None
+    assert labelled.seller_rating.value == Decimal("4.9")
+
+
+async def test_article_search_does_not_return_nearby_ids(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_search_fixture(monkeypatch)
+
+    async def blocked(*args: object, **kwargs: object) -> WebDocument:
+        raise PageError("Страница недоступна")
+
+    monkeypatch.setattr(marketplace, "fetch_document", blocked)
+    tool = MarketplaceSearchTool(web.WebSearchTool(), DEFAULT_WEB_SAFETY)
+    data = await tool.run(
+        MarketplaceSearchArgs(query="1234", marketplaces=["wildberries"]),
+        ToolContext(task=Task(text="Найди артикул 1234"), workdir=tmp_path),
+    )
+    assert data.is_error
+    result = json.loads(data.content)
+    assert result["cards"] == []
+    assert result["article_links"] == {
+        "Wildberries": "https://www.wildberries.ru/catalog/1234/detail.aspx",
+    }
+
+
+@pytest.mark.parametrize(("sku", "found"), [("PX-128", True), ("px-128", False)])
+async def test_seller_article_requires_exact_card_metadata(
+    sku: str, found: bool, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_search_fixture(monkeypatch)
+
+    async def fetch(
+        url: str,
+        safety: WebSafetyPolicy,
+        *,
+        accepts: Callable[[str], bool] | None = None,
+    ) -> WebDocument:
+        _ = url, safety
+        assert accepts is not None and accepts(OZON)
+        html = _json_ld(
+            {
+                "@type": "Product",
+                "name": TITLE,
+                "url": OZON,
+                "sku": sku,
+                "aggregateRating": {"reviewCount": 0},
+            }
+        )
+        return WebDocument(OZON, html, "text/html")
+
+    monkeypatch.setattr(marketplace, "fetch_document", fetch)
+    tool = MarketplaceSearchTool(web.WebSearchTool(), DEFAULT_WEB_SAFETY)
+    result = await tool.run(
+        MarketplaceSearchArgs(article="PX-128", marketplaces=["ozon"]),
+        ToolContext(task=Task(text="Найди артикул продавца"), workdir=tmp_path),
+    )
+    assert (not result.is_error) == found

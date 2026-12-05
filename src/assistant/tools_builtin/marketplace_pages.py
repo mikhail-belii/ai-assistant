@@ -2,13 +2,20 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from html.parser import HTMLParser
 from typing import Final, Literal
-from urllib.parse import parse_qs, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit
 
 from pydantic import BaseModel, JsonValue, TypeAdapter, ValidationError
+
+from assistant.tools_builtin.marketplace_evidence import (
+    Badge,
+    ProductEvidenceMarkup,
+    SellerRating,
+    seller_rating,
+)
 
 type MarketName = Literal["wildberries", "ozon", "yandex_market"]
 type JsonObject = dict[str, JsonValue]
@@ -51,6 +58,7 @@ _REVIEWS = re.compile(
     r"(?<![\d.,])(\d[\d \u00a0\u202f\u2009]{0,12})\s+отзыв(?:ов|а)?\b", re.IGNORECASE
 )
 _UNAVAILABLE = {"outofstock", "soldout", "discontinued"}
+MARKETPLACE_ID = re.compile(r"[0-9]{2,20}")
 
 
 @dataclass(frozen=True)
@@ -91,6 +99,25 @@ def product_link(market: MarketName, url: str) -> ProductLink | None:
         return None
 
 
+def article_url(market: MarketName, article: str) -> str:
+    if MARKETPLACE_ID.fullmatch(article):
+        if market == "wildberries":
+            return f"https://www.wildberries.ru/catalog/{article}/detail.aspx"
+        if market == "ozon":
+            return f"https://www.ozon.ru/product/{article}/"
+    query = urlencode({"search" if market == "wildberries" else "text": article})
+    search_pages = {
+        "wildberries": "https://www.wildberries.ru/catalog/0/search.aspx",
+        "ozon": "https://www.ozon.ru/search/",
+        "yandex_market": "https://market.yandex.ru/search",
+    }
+    return f"{search_pages[market]}?{query}"
+
+
+def article_matches(link: ProductLink, article: str) -> bool:
+    return article in (link.product_id, link.sku)
+
+
 class ProductPrice(BaseModel):
     amount: Decimal
     currency: str
@@ -104,6 +131,13 @@ class ProductDetails:
     reviews: int | None
     ratings: int | None
     available: bool | None = None
+    sku: str | None = None
+    seller: str | None = None
+    seller_rating: SellerRating | None = None
+    seller_scope: bool = True
+    badge: Badge | None = None
+    review_texts: tuple[str, ...] = ()
+    reviews_url: str | None = None
 
 
 class _ProductMarkup(HTMLParser):
@@ -182,7 +216,7 @@ def _count(value: JsonValue) -> int | None:
 
 
 def _refers_to(link: ProductLink, url: str) -> bool:
-    candidate = product_link(link.market, urljoin(link.url, url))
+    candidate = _relative_product_link(link.market, link.url, url)
     return (
         candidate is not None
         and candidate.product_id == link.product_id
@@ -193,7 +227,8 @@ def _refers_to(link: ProductLink, url: str) -> bool:
 def _product_details(product: JsonObject, link: ProductLink) -> ProductDetails:
     raw_offers = product.get("offers")
     nodes = raw_offers if isinstance(raw_offers, list) else [raw_offers]
-    prices: list[ProductPrice] = []
+    prices: list[tuple[ProductPrice, JsonObject]] = []
+    eligible: list[JsonObject] = []
     stock: list[bool | None] = []
     for offer in nodes:
         if not isinstance(offer, dict):
@@ -201,6 +236,7 @@ def _product_details(product: JsonObject, link: ProductLink) -> ProductDetails:
         url = offer.get("url")
         if isinstance(url, str) and not _refers_to(link, url):
             continue
+        eligible.append(offer)
         availability = offer.get("availability")
         available: bool | None = None
         if isinstance(availability, str):
@@ -217,12 +253,23 @@ def _product_details(product: JsonObject, link: ProductLink) -> ProductDetails:
         else:
             price = _price(offer.get("price"), currency, "offer")
         if price is not None:
-            prices.append(price)
-    price = (
-        min(prices, key=lambda item: item.amount)
-        if prices and len({item.currency for item in prices}) == 1
-        else None
-    )
+            prices.append((price, offer))
+    price = None
+    chosen = eligible[0] if len(eligible) == 1 else None
+    if prices and len({item.currency for item, _ in prices}) == 1:
+        price, chosen = min(prices, key=lambda item: item[0].amount)
+    if chosen is not None and "AggregateOffer" in _types(chosen):
+        chosen = None
+    seller = chosen.get("seller") if chosen is not None else None
+    seller_name = seller.get("name") if isinstance(seller, dict) else seller
+    seller_aggregate = seller.get("aggregateRating") if isinstance(seller, dict) else None
+    seller_score = None
+    if isinstance(seller_aggregate, dict):
+        seller_score = seller_rating(
+            seller_aggregate.get("ratingValue"),
+            seller_aggregate.get("bestRating") or 5,
+            _count(seller_aggregate.get("ratingCount")),
+        )
     rating = product.get("aggregateRating")
     name = product.get("name")
     return ProductDetails(
@@ -235,6 +282,24 @@ def _product_details(product: JsonObject, link: ProductLink) -> ProductDetails:
         else False
         if stock and all(item is False for item in stock)
         else None,
+        sku=str(sku)
+        if isinstance((sku := product.get("sku")), (str, int)) and not isinstance(sku, bool)
+        else None,
+        seller=seller_name if isinstance(seller_name, str) else None,
+        seller_rating=seller_score,
+        seller_scope=not eligible or (len(eligible) == 1 and chosen is not None),
+        review_texts=_review_texts(product.get("review")),
+    )
+
+
+def _review_texts(value: JsonValue) -> tuple[str, ...]:
+    nodes = value if isinstance(value, list) else [value]
+    return tuple(
+        text[:1000]
+        for node in nodes[:12]
+        if isinstance(node, dict)
+        and "Review" in _types(node)
+        and isinstance((text := node.get("reviewBody")), str)
     )
 
 
@@ -251,19 +316,97 @@ def read_product(html: str, link: ProductLink) -> ProductDetails | None:
                 selected.append(product)
         else:
             unidentified.append(product)
-    if len(selected) == 1:
-        return _product_details(selected[0], link)
-    if not selected and len(unidentified) == len(parser.products) == 1:
-        return _product_details(unidentified[0], link)
-    if parser.products or parser.meta.get("og:type") != "product":
+    if len(selected) == 1 or (not selected and len(unidentified) == len(parser.products) == 1):
+        details = _product_details((selected or unidentified)[0], link)
+    elif not parser.products and parser.meta.get("og:type") == "product":
+        meta = parser.meta
+        if meta.get("og:url") and not _refers_to(link, meta["og:url"]):
+            return None
+        details = ProductDetails(
+            meta.get("og:title", ""),
+            _price(meta.get("product:price:amount"), meta.get("product:price:currency"), "offer"),
+            None,
+            None,
+        )
+    else:
         return None
-    meta = parser.meta
-    return ProductDetails(
-        meta.get("og:title", ""),
-        _price(meta.get("product:price:amount"), meta.get("product:price:currency"), "offer"),
-        None,
-        None,
+    evidence = _evidence(html)
+    badge = (
+        "Оригинал"
+        if "Оригинал" in evidence.badges
+        else "Бренд проверен"
+        if link.market == "ozon" and "Бренд проверен" in evidence.badges
+        else None
     )
+    return replace(
+        details,
+        badge=badge,
+        seller_rating=details.seller_rating
+        or (evidence.seller_score if details.seller_scope else None),
+        review_texts=details.review_texts + tuple(evidence.reviews),
+        reviews_url=next(
+            (url for href in evidence.links if (url := reviews_url(link, href)) is not None),
+            None,
+        ),
+    )
+
+
+def reviews_url(link: ProductLink, url: str) -> str | None:
+    try:
+        parts = urlsplit(urljoin(link.url, url))
+        path, _, suffix = parts.path.rstrip("/").rpartition("/")
+        if parts.scheme != "https" or suffix not in {"reviews", "feedbacks"}:
+            return None
+        card_path = path
+        if link.market == "wildberries" and re.fullmatch(r"/catalog/[0-9]+", path):
+            card_path += "/detail.aspx"
+        candidate = product_link(link.market, urlunsplit(parts._replace(path=card_path)))
+        if candidate is None or candidate.key != link.key:
+            return None
+        clean = urlsplit(candidate.url)
+        return urlunsplit(clean._replace(path=parts.path))
+    except ValueError:
+        return None
+
+
+def review_page(link: ProductLink, html: str) -> tuple[str, ...]:
+    parser = _ProductMarkup()
+    parser.feed(html)
+    parser.close()
+    evidence = _evidence(html)
+    texts = tuple(
+        text
+        for product in parser.products
+        if isinstance((url := product.get("url") or product.get("@id")), str)
+        and _refers_to(link, url)
+        for text in _review_texts(product.get("review"))
+    )
+    return texts + tuple(evidence.reviews)
+
+
+def product_links(market: MarketName, url: str, html: str) -> list[ProductLink]:
+    return [
+        link
+        for href in _evidence(html).links
+        if (link := _relative_product_link(market, url, href)) is not None
+    ]
+
+
+def _relative_product_link(market: MarketName, base: str, href: str) -> ProductLink | None:
+    try:
+        return product_link(market, urljoin(base, href))
+    except ValueError:
+        return None
+
+
+def _evidence(html: str) -> ProductEvidenceMarkup:
+    parser = ProductEvidenceMarkup()
+    try:
+        parser.feed(html)
+        parser.close()
+    except ValueError:
+        return ProductEvidenceMarkup()
+    return parser
 
 
 def indexed_product(title: str, snippet: str) -> ProductDetails:
