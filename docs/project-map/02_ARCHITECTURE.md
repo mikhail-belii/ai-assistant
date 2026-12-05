@@ -43,6 +43,13 @@ pydantic-моделей внутри `contracts/`), что позволяет п
   календарные поручения, а агент запрашивает согласие перед обращением к модели.
   В этом режиме разрешены только календарные инструменты, а контекст хранится
   временно в памяти и относится к одному профилю модели.
+- **GitHubClient** (`github.py`) — обращается к официальному GitHub MCP через
+  `GitHubMcpClient` и ограничивает запросы настроенным списком репозиториев. Запросы
+  GitHub используют тот же механизм согласия, собственные инструменты и
+  отдельный временный контекст. Подтверждённые репозитории сохраняет
+  `GitHubRepositoryStore` в локальной SQLite. Создание ограничено настроенным
+  владельцем. Отдельный инструмент CI публикует только шаблон
+  `github_workflows.py` в новой ветке.
 - **LiquipediaClient** (`liquipedia.py`) — подключает локальный процесс
   `liquipedia-dota2-mcp` через stdio. Инструменты Dota 2 доступны после
   настройки, используют общий фильтр веб-источников и получают данные
@@ -106,6 +113,8 @@ flowchart TB
         SK["DirectorySkillCatalog"]
         REM["ReminderService<br/>расписание в SQLite"]
         GC["GoogleCalendar<br/>OAuth и REST-клиент"]
+        GH["GitHubClient<br/>список разрешённых репозиториев"]
+        GHREPOS["GitHubRepositoryStore<br/>SQLite"]
         DOTA["LiquipediaClient<br/>локальный процесс MCP"]
     end
 
@@ -116,6 +125,7 @@ flowchart TB
         WEB["Brave / Tavily<br/>резерв Bing RSS + Mwmbl"]
         TGAPI["Telegram Bot API"]
         GCAPI["Google Calendar API"]
+        GHMCP["GitHub MCP"]
         LIQ["Liquipedia MediaWiki API"]
     end
 
@@ -134,6 +144,9 @@ flowchart TB
     TB --> REM
     TB --> GC
     GC --> GCAPI
+    TB --> GH
+    GH --> GHREPOS
+    GH -->|"MCP Streamable HTTP"| GHMCP
     TB --> DOTA
     DOTA --> LIQ
     CLI -->|"подключение через /calendar"| GC

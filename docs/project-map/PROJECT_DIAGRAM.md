@@ -29,7 +29,7 @@ flowchart TB
 
     runtime -->|"события"| sinks["EventSink<br/>JsonlTracer, отчёты, бот"]
     runtime -->|"запуск и остановка"| reminders["ReminderService<br/>расписание в SQLite"]
-    runtime -->|"приватный режим"| calendarContext["Временный контекст календаря"]
+    runtime -->|"приватный режим"| privateContext["Отдельный временный контекст интеграции"]
     reminders -->|"уведомление"| owner
     sinks -->|"при включении"| otel["Observability<br/>OTel: спаны, метрики, логи"]
     otel --> collector["OTel Collector"]
@@ -44,6 +44,10 @@ flowchart TB
     tools --> calendar["GoogleCalendar<br/>OAuth-токены и REST-клиент"]
     owner -->|"локальная команда /calendar"| calendar
     calendar --> google["Google Calendar API"]
+    tools --> github["GitHubClient<br/>настроенные репозитории"]
+    github --> githubRepos["GitHubRepositoryStore<br/>SQLite"]
+    github -->|"MCP Streamable HTTP"| githubMcp["GitHub MCP"]
+    github --> githubWorkflow["github_workflows.py<br/>шаблон CI"]
     tools --> dota2["Инструменты Dota 2"]
     tools --> shops["Поиск товаров"]
     shops --> retailers["Карточки маркетплейсов"]
@@ -92,8 +96,8 @@ sequenceDiagram
     end
     alt обычная задача
         RT->>RT: sessions.append(new_messages)
-    else приватный календарь
-        RT->>RT: сохранить временный контекст профиля модели
+    else приватный календарь или GitHub
+        RT->>RT: сохранить временный контекст интеграции и профиля модели
     end
     RT-->>UI: RunFinished/RunFailed
 ```

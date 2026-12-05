@@ -97,6 +97,28 @@
 - Создание серии передаёт правило `RRULE` и часовой пояс IANA. Google расширяет
   повторы в этом часовом поясе.
 
+### GitHub MCP
+
+- `github_mcp.py` подключается через Streamable HTTP к официальному серверу
+  `https://api.githubcopilot.com/mcp/` с fine-grained токеном из
+  `ASSISTANT_GITHUB_TOKEN`. Модели доступны ограниченные инструменты приложения
+  `github_*`, а не произвольные инструменты сервера.
+- `search_repositories`, `get_commit`, `get_repository_tree` и
+  `get_file_contents` читают метаданные, дерево и файлы из зафиксированного
+  коммита. Клиент проверяет тип файла и SHA содержимого.
+- `list_issues`, `issue_read`, `list_pull_requests`, `pull_request_read` и
+  `actions_list` читают задачи, PR и историю CI. `issue_write` и
+  `create_pull_request` публикуют подтверждённые записи, затем клиент сверяет
+  результат чтением через MCP.
+- Публикация кода и шаблона CI использует `create_branch` и `push_files`.
+  Клиент сверяет исходный SHA и новый указатель ветки. После создания ветки
+  сбой публикации может оставить ветку без нового коммита.
+- Для создания репозитория используются `get_me` и `create_repository`.
+  `search_repositories` подтверждает имя и видимость перед сохранением доступа
+  в `github_repositories.db`.
+- История приватных запросов к GitHub доступна только в памяти процесса в
+  пределах срока действия контекста для той же интеграции и профиля модели.
+
 ### Liquipedia MCP
 
 - `liquipedia.py` использует JSON-RPC через stdio с локальным
