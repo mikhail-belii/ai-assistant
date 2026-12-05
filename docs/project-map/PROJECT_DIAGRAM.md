@@ -45,6 +45,8 @@ flowchart TB
     owner -->|"локальная команда /calendar"| calendar
     calendar --> google["Google Calendar API"]
     tools --> dota2["Инструменты Dota 2"]
+    tools --> shops["Поиск товаров"]
+    shops --> retailers["Карточки маркетплейсов"]
     dota2 -->|MCP stdio| liquipedia["liquipedia-dota2-mcp"]
     liquipedia --> wiki["Liquipedia MediaWiki API"]
     skills["Скиллы<br/>skills/*/SKILL.md"] -->|SkillCatalog| context

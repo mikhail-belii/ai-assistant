@@ -82,6 +82,7 @@ from assistant.tools_builtin import (
 )
 from assistant.tools_builtin.calendar import CalendarConnection
 from assistant.tools_builtin.dota2 import dota2_tools
+from assistant.tools_builtin.marketplace import MarketplaceSearchTool
 from assistant.tools_builtin.reminders import (
     CancelReminderTool,
     CreateReminderTool,
@@ -219,19 +220,21 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
     liquipedia = None
     if settings.builtin_tools:
         web_reader = WebReadTool(web_safety)
+        web_searcher = WebSearchTool(
+            web_safety,
+            reader=web_reader,
+            policies=plugins.policies,
+            providers=configured_search_providers(
+                settings.web_brave_api_key, settings.web_tavily_api_key
+            ),
+        )
         tools_list: list[Any] = [
             ListFilesTool(data_dir),
             ReadFileTool(data_dir),
             RunCommandTool(),
-            WebSearchTool(
-                web_safety,
-                reader=web_reader,
-                policies=plugins.policies,
-                providers=configured_search_providers(
-                    settings.web_brave_api_key, settings.web_tavily_api_key
-                ),
-            ),
+            web_searcher,
             web_reader,
+            MarketplaceSearchTool(web_searcher, web_safety, plugins.policies),
         ]
         if plugins.reminder_deliveries:
             reminders = ReminderService(

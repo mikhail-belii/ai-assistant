@@ -33,6 +33,7 @@
 | Команды оболочки/песочница | `src/assistant/tools_builtin/shell.py`, `harness/sandbox.py` | `core.contracts.sandbox` |
 | Память (ChromaDB) | `src/assistant/memory/{store,embedder}.py`, `tools_builtin/memory.py` | `core.contracts.context`, `embeddings.toml` |
 | Веб-поиск/чтение страниц | `src/assistant/tools_builtin/{web,web_pages,web_safety}.py` | `core.contracts.tools`, `skills/invocation.py` |
+| Поиск товаров | `src/assistant/tools_builtin/{marketplace,marketplace_pages}.py` | `app.bootstrap`, `tools_builtin/{web,web_pages,web_safety}.py` |
 | Скиллы | `src/assistant/skills/{catalog,invocation}.py`, `skills/*/SKILL.md` | `core.context.contributors` |
 | Подтверждения/политики | `src/assistant/harness/{approvals,policy}.py` | `core.contracts.approvals`, `core.agent.loop` |
 | История сессий | `src/assistant/harness/sessions.py` | `core.contracts.sessions` |

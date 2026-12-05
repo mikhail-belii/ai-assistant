@@ -47,6 +47,9 @@ pydantic-моделей внутри `contracts/`), что позволяет п
   `liquipedia-dota2-mcp` через stdio. Инструменты Dota 2 доступны после
   настройки, используют общий фильтр веб-источников и получают данные
   через один процесс на рантайм.
+- **Поиск товаров** (`tools_builtin/marketplace.py`) — отбирает карточки
+  Wildberries, Ozon и Яндекс Маркета из веб-поиска и читает их разметку
+  через общий загрузчик публичных страниц.
 - **Agent** (`core/agent/loop.py`) — агентный цикл. Владеет `ToolRegistry`,
   `ContextManager`, `ApprovalGate`, `Sandbox`, `MemoryStore`, `ModelResolver`,
   `response_filter`. `run(task, history, control)` — асинхронный генератор событий.
@@ -144,6 +147,9 @@ flowchart TB
     GW --> LLM
     GW --> EMB
     TB --> WEB
+    TB --> SHOP["Поиск товаров"]
+    SHOP --> WEB
+    SHOP --> MARKETS["Wildberries, Ozon, Яндекс Маркет"]
     TG --> TGAPI
     RT -->|"события"| SINK["EventSink<br/>JsonlTracer, ..."]
 ```

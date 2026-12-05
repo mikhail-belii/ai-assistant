@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from itertools import zip_longest
 from time import monotonic
@@ -66,12 +67,15 @@ class WebReadArgs(BaseModel):
     refresh: bool = Field(default=False, description="Загрузить страницы заново, минуя кэш")
 
 
-def _bing(text: str) -> list[tuple[str, str]]:
+type SearchCandidate = tuple[str, str] | tuple[str, str, str]
+
+
+def _bing(text: str) -> list[SearchCandidate]:
     if "<!DOCTYPE" in text:
         raise ValueError("Unexpected document type in RSS feed")
     root = ElementTree.fromstring(text)
     return [
-        (item.findtext("link", ""), item.findtext("title", ""))
+        (item.findtext("link", ""), item.findtext("title", ""), item.findtext("description", ""))
         for item in root.findall("./channel/item")
     ]
 
@@ -88,7 +92,7 @@ class MwmblHit(BaseModel):
 _MWMBL_RESULTS = TypeAdapter(list[MwmblHit])
 
 
-def _mwmbl(text: str) -> list[tuple[str, str]]:
+def _mwmbl(text: str) -> list[SearchCandidate]:
     return [
         (hit.url, "".join(part.value for part in hit.title))
         for hit in _MWMBL_RESULTS.validate_json(text)
@@ -98,6 +102,8 @@ def _mwmbl(text: str) -> list[tuple[str, str]]:
 class SearchLink(BaseModel):
     url: str
     title: str
+    description: str | None = None
+    content: str | None = None
 
 
 class SearchLinks(BaseModel):
@@ -108,14 +114,14 @@ class BraveResponse(BaseModel):
     web: SearchLinks | None = None
 
 
-def _brave(text: str) -> list[tuple[str, str]]:
+def _brave(text: str) -> list[SearchCandidate]:
     web = BraveResponse.model_validate_json(text).web
-    return [(link.url, link.title) for link in web.results] if web else []
+    return [(link.url, link.title, link.description or "") for link in web.results] if web else []
 
 
-def _tavily(text: str) -> list[tuple[str, str]]:
+def _tavily(text: str) -> list[SearchCandidate]:
     result = SearchLinks.model_validate_json(text)
-    return [(link.url, link.title) for link in result.results]
+    return [(link.url, link.title, link.content or "") for link in result.results]
 
 
 @dataclass(frozen=True)
@@ -123,7 +129,7 @@ class SearchProvider:
     name: str
     url: str
     query_parameter: str
-    parse: Callable[[str], list[tuple[str, str]]]
+    parse: Callable[[str], list[SearchCandidate]]
     method: Literal["GET", "POST"] = "GET"
     options: dict[str, str | int | bool] = field(default_factory=dict[str, str | int | bool])
     limit_parameter: str | None = None
@@ -174,7 +180,7 @@ def configured_search_providers(
     return tuple(providers)
 
 
-type ProviderResult = tuple[list[tuple[str, str]], str | None, int]
+type ProviderResult = tuple[Sequence[SearchCandidate], str | None, int]
 
 
 def _source_url(href: str) -> str | None:
@@ -210,7 +216,13 @@ async def _search_provider(
         if provider.limit_parameter:
             payload[provider.limit_parameter] = args.limit
         url = httpx.URL(provider.url)
-        body = payload if provider.method == "POST" else None
+        body: dict[str, object] | None = dict(payload) if provider.method == "POST" else None
+        if provider.name == "Tavily" and body is not None:
+            query, separator, site = args.query.rpartition(" site:")
+            domain = site.partition("/")[0]
+            if separator and query and re.fullmatch(r"[a-z0-9.-]+\.[a-z]{2,}", domain):
+                body[provider.query_parameter] = query
+                body["include_domains"] = [domain]
         if provider.method == "GET":
             url = url.copy_merge_params(payload)
         headers = {"Accept": "application/json"} if provider.auth else {}
@@ -234,9 +246,9 @@ async def _search_provider(
     except (ElementTree.ParseError, LookupError, ValueError):
         return [], "Не удалось разобрать поисковую выдачу", 0
 
-    unique: dict[tuple[str, str, str], tuple[str, str]] = {}
+    unique: dict[tuple[str, str, str], SearchCandidate] = {}
     hidden = 0
-    for href, title in hits:
+    for href, title, *snippets in hits:
         try:
             source = _source_url(href)
         except ValueError:
@@ -247,7 +259,10 @@ async def _search_provider(
         if not safety.permits_url(source) or not safe_title:
             hidden += 1
             continue
-        unique.setdefault(_source_key(source), (source, " ".join(safe_title.split())[:160]))
+        snippet = safety.clean_text(snippets[0][:2000])[:600] if snippets else ""
+        unique.setdefault(
+            _source_key(source), (source, " ".join(safe_title.split())[:160], snippet)
+        )
         if len(unique) >= args.limit:
             break
     error = None if unique or hidden else "Поисковик не вернул ссылок"
@@ -258,6 +273,7 @@ class SearchHit(BaseModel):
     url: str
     title: str
     found_by: list[str]
+    snippet: str = ""
 
 
 class WebSearchTool(Tool[WebSearchArgs]):
@@ -286,9 +302,38 @@ class WebSearchTool(Tool[WebSearchArgs]):
     async def run(self, args: WebSearchArgs, ctx: ToolContext) -> ToolResult:
         if not self._safety.permits_query(args.query):
             return ToolResult.error(BLOCKED_QUERY)
+        sources, ranked, payload = await self.discover(args)
+        read_sources = args.read_sources
+        if read_sources and self._policies is not None:
+            policy = self._policies.for_task(ctx.task)
+            if not policy.is_tool_permitted(WebReadTool.name) or policy.needs_approval(
+                WebReadTool.risk
+            ):
+                read_sources = False
+                payload["source_reading"] = (
+                    "Автоматическое чтение ограничено политикой инструментов."
+                )
+        if read_sources:
+            if ranked:
+                payload.update(await self._read_top(_prefer_distinct_hosts(ranked), args))
+            else:
+                payload.update(sources=[], results=[], attempted_sources=0)
+        else:
+            payload["results"] = [hit.model_dump(exclude={"snippet"}) for hit in sources]
+        content = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        return ToolResult(content=content, is_error=not sources)
+
+    async def discover(
+        self, args: WebSearchArgs, *, accepts: Callable[[str], bool] | None = None
+    ) -> tuple[list[SearchHit], list[SearchHit], dict[str, object]]:
+        """Find and rank links without reading source pages."""
+        if not self._safety.permits_query(args.query):
+            return [], [], {"error": BLOCKED_QUERY}
         providers = self._providers or PROVIDERS
         results = await self._search(args, providers)
-        if self._providers and not any(hits for hits, _, _ in results):
+        if self._providers and not any(
+            accepts is None or accepts(hit[0]) for hits, _, _ in results for hit in hits
+        ):
             providers += PROVIDERS
             results.extend(await self._search(args, PROVIDERS))
         sources: dict[tuple[str, str, str], SearchHit] = {}
@@ -301,7 +346,9 @@ class WebSearchTool(Tool[WebSearchArgs]):
             for provider, candidate in zip(providers, tier, strict=True):
                 if candidate is None:
                     continue
-                url, title = candidate
+                url, title, *snippets = candidate
+                if accepts is not None and not accepts(url):
+                    continue
                 key = _source_key(url)
                 scores[key] = scores.get(key, 0) + 1 / rank
                 hit = sources.setdefault(
@@ -314,37 +361,18 @@ class WebSearchTool(Tool[WebSearchArgs]):
                 )
                 if hit.url.startswith("http://") and url.startswith("https://"):
                     hit.url = url
+                if snippets and not hit.snippet:
+                    hit.snippet = snippets[0]
                 hit.found_by.append(provider.name)
         payload: dict[str, object] = {
             "providers": status,
             "hidden_results": sum(hidden for _, _, hidden in results),
         }
-        read_sources = args.read_sources
-        if read_sources and self._policies is not None:
-            policy = self._policies.for_task(ctx.task)
-            if not policy.is_tool_permitted(WebReadTool.name) or policy.needs_approval(
-                WebReadTool.risk
-            ):
-                read_sources = False
-                payload["source_reading"] = (
-                    "Автоматическое чтение ограничено политикой инструментов."
-                )
-        if read_sources:
-            if sources:
-                terms = search_terms(args.query)
-                ranked = sorted(
-                    sources,
-                    key=lambda key: scores[key] + _title_match(sources[key], terms),
-                    reverse=True,
-                )
-                hits = _prefer_distinct_hosts([sources[key] for key in ranked])
-                payload.update(await self._read_top(hits, args))
-            else:
-                payload.update(sources=[], results=[], attempted_sources=0)
-        else:
-            payload["results"] = [hit.model_dump() for hit in sources.values()]
-        content = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-        return ToolResult(content=content, is_error=not sources)
+        terms = search_terms(args.query)
+        ranked = sorted(
+            sources, key=lambda key: scores[key] + _title_match(sources[key], terms), reverse=True
+        )
+        return list(sources.values()), [sources[key] for key in ranked], payload
 
     async def _read_top(self, hits: list[SearchHit], args: WebSearchArgs) -> dict[str, object]:
         candidates = hits[:_INITIAL_SOURCES]
@@ -387,7 +415,7 @@ class WebSearchTool(Tool[WebSearchArgs]):
                 | {"passages": page.passages[:_PASSAGES_PER_SOURCE]}
                 for page in opened.values()
             ],
-            "results": [hit.model_dump() for hit in remaining[:_INITIAL_SOURCES]]
+            "results": [hit.model_dump(exclude={"snippet"}) for hit in remaining[:_INITIAL_SOURCES]]
             if not enough_sources()
             else [],
             "attempted_sources": attempted,

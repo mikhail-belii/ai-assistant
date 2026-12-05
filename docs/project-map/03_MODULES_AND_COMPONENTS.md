@@ -125,6 +125,7 @@
 | `forget` | `memory.py` | SAFE | удалить записи по тексту |
 | `clear_all` | `memory.py` | DANGEROUS | очистить всю память (подтверждение фразой) |
 | `web_search` | `web.py` | SAFE | поиск через Brave и Tavily при наличии ключей, резерв Bing RSS и Mwmbl, чтение верхних ссылок |
+| `marketplace_search` | `marketplace.py`, `marketplace_pages.py` | SAFE | карточки Wildberries, Ozon и Яндекс Маркета с ценами, отзывами и прямыми ссылками |
 | `web_read` | `web.py` | SAFE | чтение страниц, извлечение фрагментов |
 | `create_reminder`, `cancel_reminder` | `reminders.py` | WRITE | поставить или отменить напоминание владельца. При создании возвращает текст подтверждения для владельца |
 | `list_reminders` | `reminders.py` | SAFE | получить активные напоминания владельца |
