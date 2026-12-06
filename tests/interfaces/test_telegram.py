@@ -6,13 +6,12 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramNetworkError
 from aiogram.methods import GetMe
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
-from pytest import mark
+from pytest import CaptureFixture, MonkeyPatch, mark
 
 from assistant.app import Plugins, build_runtime
 from assistant.config import Settings
 from assistant.core.contracts import Decision, RiskLevel, RunFinished, Task
 from assistant.core.contracts import Message as ChatMessage
-from assistant.core.contracts import RiskLevel, RunFinished, Task
 from assistant.core.gateway import GatewayPolicy
 from assistant.core.models import (
     ModelProfile,
@@ -24,11 +23,14 @@ from assistant.core.models import (
 from assistant.core.tools import StaticToolProvider
 from assistant.harness import InMemorySessionStore
 from assistant.harness.session_index import SessionIndex
-from assistant.interfaces.cli import CLI_SESSION_ID, console_loop
+from assistant.interfaces.cli import CLI_SESSION_ID, ConsoleRenderer, console_loop
 from assistant.interfaces.commands import ChatState
 from assistant.interfaces.telegram import TelegramInterface
 from assistant.liquipedia import LiquipediaClient
 from assistant.testing import DangerousEchoTool, FakeLLMClient, call, reply_text, reply_tool_calls
+from assistant.tools_builtin import marketplace, web
+from assistant.tools_builtin.marketplace_pages import article_url, store_search_url
+from assistant.tools_builtin.web_pages import WebDocument
 
 
 async def test_cli_task_completes_while_telegram_connects_and_after_failure(tmp_path: Path) -> None:
@@ -129,6 +131,66 @@ async def test_dota2_tournament_in_cli_and_schedule_followup_in_telegram(tmp_pat
     assert any(question in message.content for message in llm.requests[3].messages)
     assert any(source_url in message.content for message in llm.requests[4].messages)
     bot.send_message.assert_any_await(42, "Матч начался в 17:00 по Томску.")
+
+
+async def test_marketplace_challenge_keeps_manual_links_in_cli_and_telegram(
+    tmp_path: Path, monkeypatch: MonkeyPatch, capsys: CaptureFixture[str]
+) -> None:
+    marketplace_url = article_url("ozon", "54321")
+    title = "Google Pixel 9"
+    loaded: list[str] = []
+
+    async def fetch(url: str, *args: object, **kwargs: object) -> WebDocument:
+        loaded.append(url)
+        return WebDocument(url, "<title>Подтвердите, что вы не робот</title>", "text/html")
+
+    async def discover(
+        *args: object, **kwargs: object
+    ) -> tuple[list[web.SearchHit], list[web.SearchHit], dict[str, object]]:
+        return [], [], {}
+
+    monkeypatch.setattr(marketplace, "fetch_document", fetch)
+    monkeypatch.setattr(web.WebSearchTool, "discover", discover)
+    llm = FakeLLMClient(
+        [
+            reply_tool_calls(call("marketplace_search", article="54321", marketplaces=["ozon"])),
+            reply_text("Площадка попросила пройти проверку."),
+            reply_tool_calls(call("marketplace_search", query=title, marketplaces=["ozon"])),
+            reply_text("Карточку можно проверить в магазине."),
+        ]
+    )
+    runtime = await build_runtime(
+        Settings.load(None, workdir=tmp_path, memory_enabled=False), Plugins(llm=llm)
+    )
+    send = AsyncMock()
+    bot = Mock(spec=Bot, send_message=send)
+    telegram = TelegramInterface(bot, owner_id=42, console_approval=Mock())
+    question = "Проверь артикул 54321 на Ozon"
+    async with runtime:
+        first = await runtime.submit(Task(text=question, session_id=CLI_SESSION_ID))
+        result = await first.result()
+        assert isinstance(result, RunFinished)
+        ConsoleRenderer().show(result)
+        handler = telegram._message_handler(  # pyright: ignore[reportPrivateUsage]
+            runtime, ChatState(session_id=CLI_SESSION_ID)
+        )
+        incoming = Mock(spec=Message, chat=Mock(id=42), text=f"А теперь найди {title}")
+        await handler(incoming)
+
+    assert loaded == [marketplace_url]
+    assert marketplace_url in capsys.readouterr().out
+    assert any(question in message.content for message in llm.requests[2].messages)
+    assert any(
+        message.role == "tool" and "challenge_required" in message.content
+        for message in llm.requests[3].messages
+    )
+    sent = send.await_args
+    assert sent is not None
+    keyboard = sent.kwargs["reply_markup"]
+    assert isinstance(keyboard, InlineKeyboardMarkup)
+    button = keyboard.inline_keyboard[0][0]
+    assert button.text == "Открыть в магазине · Ozon"
+    assert button.url == store_search_url("ozon", title)
 
 
 async def test_telegram_denial_and_history_shared_with_cli(tmp_path: Path) -> None:

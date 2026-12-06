@@ -17,6 +17,7 @@ MAX_BYTES = 1_000_000
 MAX_REDIRECTS = 4
 USER_AGENT = "AssistantWebResearch/1.0"
 _REDIRECTS = {301, 302, 303, 307, 308}
+_CHALLENGE_REDIRECT_PATHS = {"/captcha", "/showcaptcha"}
 _BLOCKS = {"h1", "h2", "h3", "p", "li", "tr", "blockquote", "br"}
 _HIDDEN = {"script", "style", "nav", "footer", "aside", "noscript", "template", "svg", "form"}
 _WORD = re.compile(r"[^\W\d_]{3,}|\d{2,}")
@@ -88,7 +89,18 @@ class PageContent(HTMLParser):
 
 
 class PageError(Exception):
-    pass
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int | None = None,
+        retry_after: str | None = None,
+        challenge_required: bool = False,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.retry_after = retry_after
+        self.challenge_required = challenge_required
 
 
 @dataclass(frozen=True)
@@ -145,11 +157,34 @@ async def _fetch(
                 headers={"Host": url.netloc.decode("ascii")},
                 extensions={"sni_hostname": hostname},
             ) as response:
+                status = response.status_code
+                challenge = response.headers.get("cf-mitigated") == "challenge"
+                if challenge:
+                    raise PageError(
+                        "Источник требует проверки в браузере",
+                        status_code=status,
+                        retry_after=response.headers.get("retry-after"),
+                        challenge_required=True,
+                    )
                 location = response.headers.get("location")
-                if response.status_code in _REDIRECTS and location:
-                    return url.join(location)
-                if response.status_code != 200:
-                    raise PageError(f"Источник вернул HTTP {response.status_code}")
+                if status in _REDIRECTS and location:
+                    target = url.join(location)
+                    if (
+                        target.host.removeprefix("www.") == url.host.removeprefix("www.")
+                        and target.path.rstrip("/") in _CHALLENGE_REDIRECT_PATHS
+                    ):
+                        raise PageError(
+                            "Источник требует проверки в браузере",
+                            status_code=status,
+                            challenge_required=True,
+                        )
+                    return target
+                if status != 200:
+                    raise PageError(
+                        f"Источник вернул HTTP {status}",
+                        status_code=status,
+                        retry_after=response.headers.get("retry-after") if status == 429 else None,
+                    )
                 media_type = response.headers.get("content-type", "").split(";", 1)[0].lower()
                 if media_type not in {"text/html", "application/xhtml+xml", "text/plain"}:
                     raise PageError("Доступны только страницы HTML и обычный текст")

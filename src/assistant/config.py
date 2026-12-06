@@ -107,6 +107,7 @@ class Settings(BaseSettings):
     web_hidden_terms: tuple[str, ...] = ()
     web_brave_api_key: SecretStr | None = None
     web_tavily_api_key: SecretStr | None = None
+    marketplace_mpstats_token: SecretStr | None = None
 
     log_level: str = "WARNING"
     log_format: Literal["json", "text"] = "text"
