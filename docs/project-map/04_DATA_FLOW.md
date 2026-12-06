@@ -104,10 +104,11 @@ embedding-модели (`signature` в метаданных коллекции) 
 ```
 web_search(query, limit, read_sources)
   → WebSafetyPolicy.permits_query → иначе BLOCKED_QUERY
-  → параллельно: настроенные Brave / Tavily
+  → Brave / Tavily по очереди до двух подходящих доменов, для списка ссылок параллельно
   → при отсутствии ключей или пригодных ссылок: Bing RSS + Mwmbl
   → парсинг, дедупликация по _source_key, фильтр URL и заголовков
-  → автоматическое чтение верхних ссылок, если read_sources и политика разрешает
+  → при разрешённом чтении до двух пар страниц, отбор двух разных текстов по теме
+  → AgentLoop ограничивает web_search и web_read общим лимитом на задачу
   → JSON {providers, sources, results, hidden_results}; кэш на 60 с
 
 web_read(urls, query)
