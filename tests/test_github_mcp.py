@@ -167,10 +167,32 @@ async def test_mcp_does_not_repeat_an_unconfirmed_write(write_result: str, match
     assert requests.count("create_repository") == 1
 
 
-def test_plain_repository_intent_requires_configured_creation() -> None:
-    assert github_intent(_PROMPT, repository_creation_enabled=True)
-    assert not github_intent(_PROMPT)
-    assert not github_intent(f"{_PROMPT} локально", repository_creation_enabled=True)
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        _PROMPT,
+        f"{_PROMPT} локально",
+        "Какой последний коммит?",
+        "Ветка main",
+        "Обновление в списке веток",
+        "Запушь изменения",
+        "Подлей изменения в main",
+        "Открой пул-реквест",
+        "latest commit",
+        "git status",
+        "gh api user",
+        "https://github.com/owner/project",
+    ],
+)
+def test_github_intent_recognizes_terms_without_integration_name(prompt: str) -> None:
+    assert github_intent(prompt)
+
+
+@pytest.mark.parametrize(
+    "prompt", ["Покажи календарь на завтра", "Пуш-уведомления в Telegram", "/github status"]
+)
+def test_github_intent_preserves_other_requests(prompt: str) -> None:
+    assert not github_intent(prompt)
 
 
 @pytest.mark.parametrize(
@@ -179,6 +201,10 @@ def test_plain_repository_intent_requires_configured_creation() -> None:
         ("Используй MCP GitHub для работы с PR", True),
         ("Используй GitHub MCP для работы с PR", True),
         ("Доработай сортировку в репозитории owner/assistant-test-repo", True),
+        ("Ветка main", True),
+        ("Запушь изменения", True),
+        ("/skill web-research Последний коммит в репозитории", True),
+        (_PROMPT, False),
         ("Используй MCP GitHub", False),
     ],
 )
@@ -223,3 +249,17 @@ async def test_github_requests_use_private_mcp_scope(
     else:
         assert "/github status" in outcome.answer
         assert not approvals and not llm.requests
+
+
+async def test_autonomous_github_task_uses_private_scope_without_shell(tmp_path: Path) -> None:
+    llm = FakeLLMClient([])
+    runtime = await build_runtime(
+        Settings.load(None, workdir=tmp_path, data_dir=tmp_path, memory_enabled=False),
+        Plugins(llm=llm, github=GitHubClient(_TOKEN, (f"{_OWNER}/{_REPO}",))),
+    )
+    async with runtime:
+        handle = await runtime.submit(Task(text="Сделай коммит", source="autonomous"))
+        assert handle.task.private_integration == "github"
+        outcome = await handle.result()
+    assert isinstance(outcome, RunFinished) and "владельца" in outcome.answer
+    assert not llm.requests

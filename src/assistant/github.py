@@ -28,6 +28,7 @@ from assistant.github_repositories import GitHubRepositoryStore
 from assistant.github_workflows import WORKFLOW_MESSAGE, WORKFLOW_PATH, WorkflowOptions
 from assistant.integration_privacy import explicit_question
 from assistant.observability.redaction import mask_secrets
+from assistant.skills.invocation import skill_request
 from assistant.tools_builtin.filesystem import is_secret
 
 type ItemKind = Literal["issues", "pulls"]
@@ -43,68 +44,30 @@ _SECRET = re.compile(
     r"(?i)\bGOCSPX-[a-z0-9_-]{8,}|"
     r"\b\d{8,14}:AA[A-Za-z0-9_-]{25,}|-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----"
 )
-_INTENT = re.compile(r"\b(?:github|гитхаб|pull\s+requests?|issues?|PR)\b", re.IGNORECASE)
-_REPOSITORY_ACTION = re.compile(
-    r"\b(?:покажи\w*|перечисли\w*|создай\w*|заведи\w*|открой\w*|прочитай\w*|"
-    r"проверь\w*|найди\w*|закоммить|запушь|опубликуй|добавь|настрой\w*|"
-    r"внеси|измени\w*|исправь|доработай|обнови|сделай|посмотри|разреши\w*|"
-    r"список|статус\w*|какие|как прошли|что с)\b",
+_GITHUB_INTENT = re.compile(
+    r"\b(?:github|гитхаб\w*|git|гит|репозитор\w*|repositor(?:y|ies)|repos?|"
+    r"(?:за|с)?коммит\w*|commit(?:s|ted|ting)?|ветк\w*|веток|ветвь|branch(?:es|ing)?|"
+    r"pull(?:[-\s]+requests?)?|merge(?:[-\s]+requests?|[ds])?|pr|issues?|"
+    r"пулл?[-\s]*реквест\w*|(?:за|с)?м[её]рд?ж\w*|ишью|"
+    r"rebase|реб[еэ]йз\w*|cherry[-\s]pick|форк\w*|forks?|"
+    r"(?:за|от)пуш\w*|(?:push(?:es|ed|ing)?|пуш(?:а|ем|ить|ит|нуть|ь|у|е|и|ей|ом|ами|ах)?)"
+    r"(?![-–—\s]+(?:notifications?\b|уведомлен\w*)))\b"
+    r"|\bgh\s+(?:api|pr|repo|run|issue|workflow|release|auth|search)\b"
+    r"|\b(?:влей|залей|подлей|слей)\s+(?:изменения\s+)?в\s+(?:main|master|develop)\b",
     re.IGNORECASE,
 )
-
-_CREATE_REPOSITORY = re.compile(
-    r"создай\s+(?:(?:новый|закрытый|приватный|публичный)\s+){0,2}репозиторий\s+"
-    r"(?:с именем\s+)?(?P<name>[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99})",
-    re.IGNORECASE,
-)
-
-_GRANT_REPOSITORY = re.compile(
-    rf"разреши\s+доступ\s+к\s+репозиторию\s+{_OWNER.pattern}/{_REPOSITORY.pattern}",
-    re.IGNORECASE,
-)
-
-
-_USE_GITHUB_MCP = re.compile(
-    r"\b(?:используй(?:те)?|воспользуйся|вызови(?:те)?|use)\s+"
-    r"(?:(?:официальный|инструменты|интеграцию|сервер)\s+){0,3}"
-    r"(?:mcp\s+github|github\s+mcp)\b",
-    re.IGNORECASE,
-)
-
-
-def github_mcp_requested(text: str) -> bool:
-    return not text.startswith("/") and _USE_GITHUB_MCP.search(text) is not None
 
 
 def explicit_github_question(text: str) -> str | None:
     return explicit_question(text, "/github")
 
 
-_REPOSITORY_MENTION = re.compile(
-    rf"\bрепозитор\w*\s+{_OWNER.pattern}/{_REPOSITORY.pattern}", re.IGNORECASE
-)
-_GITHUB_FOLLOWUP = re.compile(r"\b(?:ветк\w*|коммит\w*|репозитор\w*|запуш\w*)\b", re.IGNORECASE)
-_LOCAL_REPOSITORY = re.compile(
-    r"\b(?:локально|локальн\w+|на (?:диске|компьютере)|в текущей папке)\b", re.IGNORECASE
-)
-
-
-def github_intent(
-    text: str, *, repository_creation_enabled: bool = False, followup: bool = False
-) -> bool:
-    if text.startswith("/"):
-        return False
-    if _REPOSITORY_ACTION.search(text) and (
-        _INTENT.search(text)
-        or (
-            not _LOCAL_REPOSITORY.search(text)
-            and (_REPOSITORY_MENTION.search(text) or (followup and _GITHUB_FOLLOWUP.search(text)))
-        )
-    ):
-        return True
-    if _GRANT_REPOSITORY.fullmatch(text):
-        return True
-    return repository_creation_enabled and _CREATE_REPOSITORY.fullmatch(text) is not None
+def github_intent(text: str) -> bool:
+    text = text.strip()
+    skill = skill_request(text)
+    if skill is not None:
+        return _GITHUB_INTENT.search(skill[1]) is not None
+    return not text.startswith("/") and _GITHUB_INTENT.search(text) is not None
 
 
 def owner_name(value: str) -> str:

@@ -856,6 +856,7 @@ async def test_one_github_request_publishes_kotlin_and_opens_regular_pr(
 
     llm = FakeLLMClient(
         [
+            reply_tool_calls(call("run_command", command="git status")),
             reply_tool_calls(call("github_list_files", repository=_REPO, branch="main")),
             reply_tool_calls(
                 call(
@@ -892,13 +893,18 @@ async def test_one_github_request_publishes_kotlin_and_opens_regular_pr(
         result = await (
             await runtime.submit(
                 Task(
-                    text=f"В GitHub-репозитории {_REPO} создай ветку {branch}, "
-                    "добавь сортировку на Kotlin и открой PR в main."
+                    text=f"Создай ветку {branch} в {_REPO}, "
+                    "закоммить сортировку на Kotlin, запушь и открой PR в main."
                 )
             )
         ).result()
     assert isinstance(result, RunFinished)
     assert approvals == ["github_access", "github_publish_commit", "github_create_pull"]
+    assert all(spec.name.startswith("github_") for spec in llm.requests[0].tools)
+    assert any(
+        msg.role == "tool" and "только инструменты выбранной интеграции" in msg.content
+        for msg in llm.requests[1].messages
+    )
     expected = (
         ["create_branch", "push_files", "create_pull_request"]
         if approve_pr

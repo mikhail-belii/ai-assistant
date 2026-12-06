@@ -111,6 +111,9 @@
 
 ### GitHub MCP
 
+- `AgentRuntime.submit` включает приватный режим при распознавании терминов Git
+  или GitHub в запросе независимо от конфигурации клиента. Если интеграция
+  недоступна, задача завершается подсказкой `/github status`.
 - `github_mcp.py` подключается через Streamable HTTP к официальному серверу
   `https://api.githubcopilot.com/mcp/` с fine-grained токеном из
   `ASSISTANT_GITHUB_TOKEN`. Модели доступны ограниченные инструменты приложения
