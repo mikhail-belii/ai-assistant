@@ -60,7 +60,7 @@ for line in sys.stdin:
     elif method == "tools/list":
         result = {"tools": [{"name": "slow", "inputSchema": {"type": "object"}}]}
     elif method == "tools/call":
-        time.sleep(2)
+        time.sleep(10)
     print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
 """
 
@@ -106,7 +106,7 @@ async def test_stdio_call_timeout_returns_error_and_cleans_up_process() -> None:
                 name="slow",
                 command=sys.executable,
                 args=["-u", "-c", SLOW_SERVER],
-                timeout_s=0.1,
+                timeout_s=2.0,
             )
         ]
     )

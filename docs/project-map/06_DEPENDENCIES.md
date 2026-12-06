@@ -37,7 +37,7 @@
 | Tavily | Search API | веб-поиск | `ASSISTANT_WEB_TAVILY_API_KEY` |
 | Bing | RSS search | веб-поиск | без ключа (`adlt=strict`) |
 | Mwmbl | HTTP JSON API | веб-поиск | без ключа |
-| PandaScore | MCP stdio через `sportsdata-mcp@0.33.0` | матчи и турниры Dota 2 | `ASSISTANT_PANDASCORE_TOKEN` |
+| ESPN | MCP stdio через `sportsdata-mcp@0.33.0` | спортивное расписание, результаты и таблицы | `ASSISTANT_ESPN_ENABLED`, ключ не требуется |
 
 ## Файлы конфигурации
 

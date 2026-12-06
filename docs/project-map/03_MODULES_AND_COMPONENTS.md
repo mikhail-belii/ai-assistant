@@ -144,7 +144,7 @@
 | `github_publish_commit` | `github.py` | DANGEROUS | публикация подтверждённого коммита в новой ветке |
 | `github_create_repository` | `github.py` | DANGEROUS | личный или организационный репозиторий у настроенного владельца |
 | `github_publish_workflow` | `github.py` | DANGEROUS | публикация нового CI из шаблона Python/uv |
-| `list_dota2_matches`, `list_dota2_tournaments` | `dota2.py` | SAFE | расписание, результаты и каталог турниров Dota 2 через PandaScore MCP |
+| `list_sports_events`, `get_sports_standings` | `sports.py` | SAFE | расписание, результаты, текущие счета и турнирные таблицы лиг ESPN |
 | — | `web_pages.py` | — | `read_page`, `WebPage`, HTML-парсер, SSRF-защита |
 | — | `web_safety.py` | — | `WebSafetyPolicy`: профили, домены, скрытие секретов |
 
@@ -183,10 +183,10 @@ GitHub-клиент объединяет их с неизменяемым нач
 `WorkflowOptions` собирает ограниченный шаблон CI. Подтверждение и клиент
 используют один рендерер YAML. Доступны pytest, Ruff и сборка через uv.
 
-## pandascore.py
+## espn.py
 
-`PandaScoreClient` запускает локальный `sportsdata-mcp` и вызывает
-`pandascore_matches` или `pandascore_tournaments` в отдельной MCP-сессии.
+`EspnClient` запускает локальный `sportsdata-mcp` с группой `espn.scores` и вызывает
+`espn_scoreboard` или `espn_standings` в отдельной MCP-сессии.
 При завершении запроса сессия закрывает процесс.
 
 ## skills — каталог скиллов

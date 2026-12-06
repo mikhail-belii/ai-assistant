@@ -48,11 +48,11 @@ flowchart TB
     github --> githubRepos["GitHubRepositoryStore<br/>SQLite"]
     github -->|"MCP Streamable HTTP"| githubMcp["GitHub MCP"]
     github --> githubWorkflow["github_workflows.py<br/>шаблон CI"]
-    tools --> dota2["Инструменты Dota 2"]
+    tools --> sports["Спортивное расписание и таблицы"]
     tools --> shops["Поиск товаров"]
     shops --> retailers["Карточки маркетплейсов"]
-    dota2 -->|MCP stdio| sportsdata["sportsdata-mcp<br/>группа PandaScore"]
-    sportsdata --> panda["PandaScore API"]
+    sports -->|MCP stdio| sportsdata["sportsdata-mcp<br/>группа espn.scores"]
+    sportsdata --> espn["Публичные данные ESPN"]
     skills["Скиллы<br/>skills/*/SKILL.md"] -->|SkillCatalog| context
     memory["Память<br/>ChromaMemoryStore"] -->|MemoryStore| context
 ```
