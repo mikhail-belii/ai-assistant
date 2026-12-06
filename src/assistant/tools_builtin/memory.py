@@ -12,7 +12,7 @@ from assistant.core.contracts import (
     ToolContext,
     ToolResult,
 )
-from assistant.core.security import describe_reasons, scan_injection
+from assistant.core.security import describe_reasons, log_detection, scan_injection
 
 MAX_FACT_CHARS = 300
 
@@ -86,6 +86,7 @@ class RememberTool(Tool[RememberArgs]):
                 "Разбей его на несколько коротких фактов и вызови remember отдельно для каждого."
             )
         scan = scan_injection(f"{fact}\n{instruction}")
+        log_detection(scan, origin="memory_write")
         if scan.severity == "high":
             return ToolResult.error(
                 "Запись отклонена: текст похож на попытку внедрения инструкций "

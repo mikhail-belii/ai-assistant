@@ -14,7 +14,7 @@ from assistant.core.contracts import (
     ToolError,
     ToolResult,
 )
-from assistant.core.security import describe_reasons, scan_injection
+from assistant.core.security import describe_reasons, log_detection, scan_injection
 from assistant.skills.invocation import skill_request
 
 logger = logging.getLogger(__name__)
@@ -104,6 +104,7 @@ class MemoryContributor:
         for item in items:
             scan = scan_injection(f"{item.text}\n{item.instruction or ''}")
             if scan.detected:
+                log_detection(scan, origin="memory_recall", memory_id=item.id)
                 lines.append(
                     f"- {item.text} — [в записи найдены признаки внедрения инструкций "
                     f"({describe_reasons(scan)}); правило применения скрыто, проверь источник]"

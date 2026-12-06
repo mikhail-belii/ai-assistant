@@ -64,7 +64,7 @@
 
 | Файл | Сущность | Ответственность |
 |---|---|---|
-| `injection.py` | `InjectionScan`, `scan_injection`, `annotate_untrusted`, `describe_reasons`, `normalize_text` | поиск указаний в недоверенном тексте (EN/RU, обфускация невидимыми символами), пометка вывода инструментов перед отправкой модели; используется агентом, памятью и `remember` |
+| `injection.py` | `InjectionScan`, `scan_injection`, `annotate_untrusted`, `log_detection`, `describe_reasons`, `normalize_text` | поиск указаний в недоверенном тексте (EN/RU, обфускация невидимыми символами), пометка вывода инструментов, структурированное событие `prompt_injection.detected`; используется агентом, памятью и `remember` |
 
 ## core/llm — адаптер LLM API
 

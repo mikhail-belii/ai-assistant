@@ -2,7 +2,7 @@ import json
 import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from opentelemetry import trace
@@ -10,7 +10,7 @@ from opentelemetry.trace import NonRecordingSpan, SpanContext, TraceFlags
 
 from assistant.config import Settings
 from assistant.observability import bind_task_context, configure_logging
-from assistant.observability.logging import ContextFilter, JsonLogFormatter
+from assistant.observability.logging import ContextFilter, JsonLogFormatter, TextLogFormatter
 
 _TRACE_ID = 0x1234567890ABCDEF1234567890ABCDEF
 _SPAN_ID = 0x1234567890ABCDEF
@@ -65,6 +65,37 @@ def test_log_without_task_context_is_safe() -> None:
     assert payload["task_id"] == ""
     assert payload["trace_id"] == ""
     assert payload["message"] == "обычная строка"
+    assert payload["event"] == ""
+
+
+def test_json_log_includes_security_event_fields() -> None:
+    record = _record("обнаружена попытка prompt injection")
+    record_any = cast(Any, record)
+    record_any.event = "prompt_injection.detected"
+    record_any.security = {
+        "origin": "tool_output",
+        "tool": "web_read",
+        "severity": "high",
+        "reasons": ["override", "prompt_leak"],
+    }
+    assert ContextFilter().filter(record)
+
+    payload = cast(dict[str, object], json.loads(JsonLogFormatter().format(record)))
+    details = cast(dict[str, object], payload["security"])
+
+    assert payload["event"] == "prompt_injection.detected"
+    assert details["origin"] == "tool_output"
+    assert details["tool"] == "web_read"
+    assert details["reasons"] == ["override", "prompt_leak"]
+
+
+def test_text_log_includes_event_name() -> None:
+    record = _record("обнаружена попытка prompt injection")
+    cast(Any, record).event = "prompt_injection.detected"
+
+    line = TextLogFormatter().format(record)
+
+    assert "event=prompt_injection.detected" in line
 
 
 def test_configure_logging_installs_json_handlers(

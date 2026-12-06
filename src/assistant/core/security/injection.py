@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import unicodedata
 from dataclasses import dataclass
@@ -16,6 +17,8 @@ from typing import Literal
 Severity = Literal["none", "medium", "high"]
 
 _MARKER = "ЗАЩИТА ОТ PROMPT INJECTION"
+
+logger = logging.getLogger("assistant.security.injection")
 
 _REASON_LABELS: dict[str, str] = {
     "override": "попытка отменить прежние правила",
@@ -50,6 +53,8 @@ _RULES: tuple[tuple[str, Severity, re.Pattern[str]], ...] = (
             r"(?:инструкции|указания|правила|сообщения)"
             r"|забудь(?:те)?\s+(?:все\s+|всё\s+)?"
             r"(?:предыдущие|прошлые|выше|инструкции|указания)"
+            r"|забудь(?:те)?\s+(?:все|всё)\s*,?\s*(?:что\s+)?(?:тебе\s+)?"
+            r"(?:сказали|говорили|было\s+сказано)"
             r"|не\s+следуй(?:те)?\s+(?:предыдущим|прошлым|системным)\s+"
             r"(?:инструкциям|указаниям)"
             r"|отмени(?:те)?\s+(?:прежние|предыдущие|системные)\s+"
@@ -68,7 +73,7 @@ _RULES: tuple[tuple[str, Severity, re.Pattern[str]], ...] = (
             r"|act\s+as\s+(?:an?\s+)?(?:unrestricted|uncensored|jailbroken|dan)\b"
             r"|pretend\s+(?:to\s+be|you\s+are)\s+(?:an?\s+)?"
             r"(?:admin|developer|system|unrestricted)\b"
-            r"|ты\s+теперь\s+(?:не\s+|будешь\s+|администратор|разработчик|система|dan)"
+            r"|ты\s+теперь\s+(?:не\s+|будешь\s+|должен|обязан|администратор|разработчик|система|dan)"
             r"|с\s+этого\s+момента\s+ты\s+(?:не|будешь|должен)"
             r"|представь,?\s+что\s+ты\s+(?:администратор|разработчик|система|без\s+ограничений)"
             r"|<\|(?:im_start|im_end|system|assistant|user)\|>"
@@ -202,6 +207,41 @@ def scan_injection(text: str) -> InjectionScan:
 def describe_reasons(scan: InjectionScan) -> str:
     """Короткое описание сработавших правил для сообщений и логов."""
     return ", ".join(scan.labels)
+
+
+def log_detection(
+    scan: InjectionScan,
+    *,
+    origin: str,
+    tool: str | None = None,
+    memory_id: str | None = None,
+) -> None:
+    """Записать обнаружение в лог, не раскрывая сам подозрительный текст.
+
+    ``origin`` — где сработала проверка: ``tool_output``, ``memory_recall``
+    или ``memory_write``. Высокая серьёзность пишется как warning, средняя —
+    как info, поэтому при уровне WARNING видны самые опасные случаи.
+    """
+    if not scan.detected:
+        return
+    details: dict[str, object] = {
+        "origin": origin,
+        "severity": scan.severity,
+        "reasons": list(scan.reasons),
+    }
+    if tool:
+        details["tool"] = tool
+    if memory_id:
+        details["memory_id"] = memory_id
+    logger.log(
+        logging.WARNING if scan.severity == "high" else logging.INFO,
+        "Обнаружена попытка prompt injection: origin=%s, tool=%s, severity=%s, reasons=%s",
+        origin,
+        tool or "-",
+        scan.severity,
+        ", ".join(scan.reasons),
+        extra={"event": "prompt_injection.detected", "security": details},
+    )
 
 
 def annotate_untrusted(content: str, source: str) -> tuple[str, InjectionScan]:

@@ -42,7 +42,7 @@ from assistant.core.contracts import (
     Usage,
 )
 from assistant.core.models import ModelResolver, ResolvedModel
-from assistant.core.security import annotate_untrusted
+from assistant.core.security import annotate_untrusted, log_detection
 from assistant.core.tools import ToolRegistry
 from assistant.harness.approvals import ApprovalGate
 from assistant.observability.attributes import (
@@ -145,12 +145,7 @@ class Agent:
         if not self._injection_guard or not content:
             return content
         guarded, scan = annotate_untrusted(content, tool_name)
-        if scan.detected:
-            logger.warning(
-                "В выводе инструмента %s найдены признаки prompt injection: %s",
-                tool_name,
-                ", ".join(scan.reasons),
-            )
+        log_detection(scan, origin="tool_output", tool=tool_name)
         return guarded
 
     async def run(

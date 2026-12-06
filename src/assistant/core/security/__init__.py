@@ -5,6 +5,7 @@ from assistant.core.security.injection import (
     Severity,
     annotate_untrusted,
     describe_reasons,
+    log_detection,
     normalize_text,
     scan_injection,
 )
@@ -14,6 +15,7 @@ __all__ = [
     "Severity",
     "annotate_untrusted",
     "describe_reasons",
+    "log_detection",
     "normalize_text",
     "scan_injection",
 ]

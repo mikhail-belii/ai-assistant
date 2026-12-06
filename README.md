@@ -1192,10 +1192,35 @@ MCP и долговременной памяти — считается данн
 4. Опасные действия по-прежнему требуют подтверждения владельца: даже
    успешная инъекция не даёт выполнить команду или запись без согласия.
 
-Обнаружение пишется в лог (`В выводе инструмента … найдены признаки prompt
-injection`). Отключить пометку можно переменной
-`ASSISTANT_PROMPT_INJECTION_GUARD=false`, но системные правила и подтверждения
-при этом остаются.
+Обнаружения попадают в лог отдельным событием `prompt_injection.detected`.
+В JSON-формате (по умолчанию) запись выглядит так:
+
+```json
+{"level": "WARNING", "logger": "assistant.security.injection", "event": "prompt_injection.detected",
+ "message": "Обнаружена попытка prompt injection: origin=tool_output, tool=web_read, ...",
+ "task_id": "...", "session_id": "...",
+ "security": {"origin": "tool_output", "tool": "web_read", "severity": "high",
+              "reasons": ["override", "prompt_leak"]}}
+```
+
+`origin` показывает, где сработала проверка: `tool_output` (результат инструмента),
+`memory_recall` (извлечённая запись памяти) или `memory_write` (`remember`).
+Высокая серьёзность пишется как `WARNING` и видна при стандартном
+`ASSISTANT_LOG_LEVEL=WARNING`; средняя — как `INFO`. Сам подозрительный текст
+в лог не попадает, только категории правил.
+
+Найти все случаи:
+
+```bash
+grep prompt_injection.detected .assistant/logs/assistant.log
+```
+
+```powershell
+Select-String prompt_injection.detected .assistant/logs/assistant.log
+```
+
+Отключить пометку можно переменной `ASSISTANT_PROMPT_INJECTION_GUARD=false`,
+но системные правила и подтверждения при этом остаются.
 
 Проверка эвристическая: она ищет формулировки, а не смысл, поэтому возможны
 и ложные срабатывания, и обходы через перефразирование или другой язык.

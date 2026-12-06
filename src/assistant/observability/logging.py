@@ -65,7 +65,11 @@ class JsonLogFormatter(logging.Formatter):
             "trace_id": getattr(record, "trace_id", ""),
             "span_id": getattr(record, "span_id", ""),
             "error_type": getattr(record, "error_type", ""),
+            "event": getattr(record, "event", ""),
         }
+        security = getattr(record, "security", None)
+        if security:
+            payload["security"] = security
         if record.exc_info:
             payload["exception"] = self.formatException(record.exc_info)
         return json.dumps(payload, ensure_ascii=False, default=str)
@@ -86,6 +90,9 @@ class TextLogFormatter(logging.Formatter):
         trace_id = getattr(record, "trace_id", "")
         if trace_id:
             parts.append(f"trace={trace_id[:12]}")
+        event = getattr(record, "event", "")
+        if event:
+            parts.append(f"event={event}")
         message = redact_text(record.getMessage())
         prefix = " ".join(parts)
         line = f"{prefix}: {message}"
