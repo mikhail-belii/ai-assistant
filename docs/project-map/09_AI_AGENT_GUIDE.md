@@ -28,6 +28,7 @@
 | Модели и провайдеры | `src/assistant/core/models/{profiles,registry,stores,secrets,validation,embedders}.py`, `models.toml` | `core.llm`, `config` |
 | LLM-адаптер (API) | `src/assistant/core/llm/openai_compatible.py` | `core.contracts.llm`, `core.contracts.messages`, `observability.context` |
 | Политика шлюза | `src/assistant/core/gateway.py` | `core.models.registry`, `app.bootstrap`, `config` |
+| Prompt injection / недоверенные данные | `src/assistant/core/security/injection.py` | `core.agent.loop`, `core.context.contributors`, `tools_builtin.memory`, `app.bootstrap` |
 | LLM-шлюз | `litellm_config.yaml`, `docker-compose.yml`, `prometheus.yml`, `models.toml`, `embeddings.toml`, `.env.example` | `core.gateway`, `core.models`, `core.llm`, `config`, `app.bootstrap` |
 | Инструменты (схемы/валидация/таймауты) | `src/assistant/core/tools/registry.py`, `src/assistant/tools_builtin/*.py` | `core.contracts.tools` |
 | Файловые инструменты/безопасность путей | `src/assistant/tools_builtin/filesystem.py` | `core.contracts.tools`, `harness.sandbox` |

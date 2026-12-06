@@ -12,7 +12,6 @@ from assistant.app import Plugins, build_runtime
 from assistant.config import Settings
 from assistant.core.contracts import Decision, RiskLevel, RunFinished, Task
 from assistant.core.contracts import Message as ChatMessage
-from assistant.core.contracts import RiskLevel, RunFinished, Task
 from assistant.core.gateway import GatewayPolicy
 from assistant.core.models import (
     ModelProfile,

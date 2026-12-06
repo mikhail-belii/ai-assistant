@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import re
-import unicodedata
 from dataclasses import dataclass, field
 from typing import Literal
 from urllib.parse import parse_qsl, unquote, urlsplit
 
+from assistant.core.security import normalize_text
 from assistant.liquipedia import DOTA2_TOOLS
 
 WebProfile = Literal["protected", "adult"]
@@ -57,13 +57,7 @@ _HARMFUL = re.compile(
 
 
 def _normalize(text: str) -> str:
-    return " ".join(
-        "".join(
-            c
-            for c in unicodedata.normalize("NFKC", text).casefold()
-            if unicodedata.category(c) != "Cf"
-        ).split()
-    )
+    return normalize_text(text)
 
 
 def _matching_domain(host: str, domains: tuple[str, ...]) -> bool:

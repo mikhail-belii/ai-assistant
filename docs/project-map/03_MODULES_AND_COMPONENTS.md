@@ -25,7 +25,7 @@
 
 | Файл | Сущность | Ответственность |
 |---|---|---|
-| `loop.py` | `Agent` | `run()` — генератор событий: резолв модели, сборка промпта, цикл «запрос → инструменты → результат», бюджет, подтверждения, `response_filter`, `_resolve_model`, `_execute`, `_budget_exceeded`, `repair_history` |
+| `loop.py` | `Agent` | `run()` — генератор событий: резолв модели, сборка промпта, цикл «запрос → инструменты → результат», бюджет, подтверждения, `response_filter`, `_guard_tool_output`, `_resolve_model`, `_execute`, `_budget_exceeded`, `repair_history` |
 | `control.py` | `RunControl`, `RunCancelledError` | отмена/прерывание ожидающих операций через `guard()` |
 
 ## core/runtime — планирование задач
@@ -59,6 +59,12 @@
 | Файл | Сущность | Ответственность |
 |---|---|---|
 | `gateway.py` | `GatewayPolicy`, `GatewayPolicyError`, `gateway_root` | проверка, что профиль указывает на LLM-шлюз, а не на провайдера напрямую |
+
+## core/security — защита от prompt injection
+
+| Файл | Сущность | Ответственность |
+|---|---|---|
+| `injection.py` | `InjectionScan`, `scan_injection`, `annotate_untrusted`, `describe_reasons`, `normalize_text` | поиск указаний в недоверенном тексте (EN/RU, обфускация невидимыми символами), пометка вывода инструментов перед отправкой модели; используется агентом, памятью и `remember` |
 
 ## core/llm — адаптер LLM API
 
