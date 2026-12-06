@@ -10,6 +10,7 @@ from pytest import mark
 
 from assistant.app import Plugins, build_runtime
 from assistant.config import Settings
+from assistant.core.contracts import Decision, RiskLevel, RunFinished, Task
 from assistant.core.contracts import Message as ChatMessage
 from assistant.core.contracts import RiskLevel, RunFinished, Task
 from assistant.core.gateway import GatewayPolicy
@@ -141,8 +142,11 @@ async def test_telegram_denial_and_history_shared_with_cli(tmp_path: Path) -> No
     console = Mock()
     awaiting_approval = asyncio.Event()
     release_approval = asyncio.Event()
+    progress_visible = asyncio.Event()
 
     async def send(chat_id: int, text: str, **kwargs: object) -> Message:
+        if text == f"Шаг 1. Вызов инструмента: {tool.name}":
+            progress_visible.set()
         if keyboard := kwargs.get("reply_markup"):
             awaiting_approval.set()
             await release_approval.wait()
@@ -176,6 +180,7 @@ async def test_telegram_denial_and_history_shared_with_cli(tmp_path: Path) -> No
         telegram_task = asyncio.create_task(handler(incoming))
         await asyncio.wait_for(awaiting_approval.wait(), timeout=5)
         bot.send_message.assert_any_await(42, "Задача принята.")
+        await asyncio.wait_for(progress_visible.wait(), timeout=5)
         question = Task(text="Как называется проект?", session_id=CLI_SESSION_ID)
         handle = await runtime.submit(question)
         assert not handle.done
@@ -184,10 +189,55 @@ async def test_telegram_denial_and_history_shared_with_cli(tmp_path: Path) -> No
         await handle.result()
 
     assert not tool.calls
+    bot.send_message.assert_any_await(42, f"Шаг 1. Ошибка инструмента: {tool.name}")
     assert any(message.content == incoming.text for message in llm.requests[-1].messages)
     bot.send_message.assert_any_await(42, "Действие отклонено")
     callback.answer.assert_awaited_once_with("Отклонено.")
     console.request.assert_not_called()
+
+
+async def test_telegram_finishes_while_cli_waits_for_permission(tmp_path: Path) -> None:
+    waiting = asyncio.Event()
+    release = asyncio.Event()
+
+    async def console_decision(*args: object) -> Decision:
+        waiting.set()
+        await release.wait()
+        return Decision.deny("отказ в CLI")
+
+    console = Mock(request=AsyncMock(side_effect=console_decision))
+    bot = Mock(spec=Bot, send_message=AsyncMock())
+    telegram = TelegramInterface(bot, owner_id=42, console_approval=console)
+    tool = DangerousEchoTool()
+    llm = FakeLLMClient(
+        [
+            reply_tool_calls(call(tool.name, text="CLI")),
+            reply_text("Ответ Telegram"),
+            reply_text("Ответ CLI"),
+        ]
+    )
+    runtime = await build_runtime(
+        Settings.load(None, workdir=tmp_path, memory_enabled=False),
+        Plugins(llm=llm, owner_approval=telegram, tool_providers=[StaticToolProvider([tool])]),
+    )
+    handler = telegram._message_handler(  # pyright: ignore[reportPrivateUsage]
+        runtime, ChatState(session_id=CLI_SESSION_ID)
+    )
+    async with runtime:
+        cli = await runtime.submit(Task(text="Задача CLI", session_id=CLI_SESSION_ID))
+        try:
+            await asyncio.wait_for(waiting.wait(), timeout=5)
+            incoming = Mock(spec=Message, chat=Mock(id=42), text="Задача Telegram")
+            await asyncio.wait_for(handler(incoming), timeout=5)
+            bot.send_message.assert_any_await(42, "Ответ Telegram")
+            assert not cli.done and not runtime.is_idle()
+        finally:
+            release.set()
+        result = await cli.result()
+        assert isinstance(result, RunFinished) and result.answer == "Ответ CLI"
+        history = await runtime.load_history(CLI_SESSION_ID)
+    assert [m.content for m in history if m.role == "user"] == ["Задача Telegram", "Задача CLI"]
+    assert not tool.calls
 
 
 @mark.parametrize("long_command", [False, True])

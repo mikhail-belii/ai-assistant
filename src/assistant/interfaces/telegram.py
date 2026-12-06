@@ -17,11 +17,23 @@ from aiogram.types import (
 )
 
 from assistant.config import Settings
-from assistant.core.contracts import ApprovalHandler, Decision, RiskLevel, RunFailed, Task, ToolCall
+from assistant.core.contracts import (
+    ApprovalHandler,
+    Decision,
+    RiskLevel,
+    RunFailed,
+    RunFinished,
+    RunStarted,
+    Task,
+    ToolCall,
+    ToolCallFinished,
+    ToolCallStarted,
+)
 from assistant.core.runtime import AgentRuntime
 from assistant.harness.session_index import SessionIndex
 from assistant.interfaces.approval_prompt import format_approval
 from assistant.interfaces.commands import ChatState, CommandHandler
+from assistant.interfaces.display import OutputCategory
 from assistant.observability import set_interface
 
 _TEXT_CHUNK_SIZE = 2000  # Leave room for supplementary Unicode characters.
@@ -146,7 +158,7 @@ class TelegramInterface:
                 elif name == "/help":
                     await message.answer(
                         "Команды Telegram: /start, /help, /models, /model, /check, /new, "
-                        "/clear, /chats, /usage, /show, /config, /sandbox, /calendar.\n"
+                        "/clear, /chats, /usage, /show, /config, /sandbox, /calendar, /github.\n"
                         "Скиллы: /skill <имя> [задача], "
                         "например /skill web-research <запрос>."
                     )
@@ -163,6 +175,7 @@ class TelegramInterface:
                     "/config",
                     "/sandbox",
                     "/calendar",
+                    "/github",
                 }:
                     if name == "/clear" and not runtime.is_idle():
                         await message.answer("Дождись завершения задач перед очисткой истории.")
@@ -194,16 +207,39 @@ class TelegramInterface:
                 handle = await runtime.submit(task)
                 with suppress(TelegramAPIError):
                     await self.bot.send_message(chat_id, "Задача принята.")
-                result = await handle.result()
-                if isinstance(result, RunFailed):
-                    await message.answer(f"Задача завершилась ошибкой. Трейс: {task.id}")
-                else:
-                    await send_text(
-                        self.bot,
-                        chat_id,
-                        result.answer or "Задача завершена.",
-                        private=handle.task.private_calendar,
-                    )
+                async for event in handle.events():
+                    if isinstance(event, RunFailed):
+                        await message.answer(f"Задача завершилась ошибкой. Трейс: {task.id}")
+                    elif isinstance(event, RunFinished):
+                        await send_text(
+                            self.bot,
+                            chat_id,
+                            event.answer or "Задача завершена.",
+                            private=handle.task.private_integration is not None,
+                        )
+                    else:
+                        if isinstance(event, RunStarted) and state.outputs.enabled(
+                            OutputCategory.RUNTIME
+                        ):
+                            status = "Выполняю задачу."
+                        elif isinstance(event, ToolCallStarted | ToolCallFinished) and (
+                            state.outputs.enabled(OutputCategory.TOOLS)
+                        ):
+                            if isinstance(event, ToolCallStarted):
+                                action = "Вызов инструмента"
+                            else:
+                                action = "Ошибка инструмента" if event.result.is_error else "Готово"
+                            status = f"Шаг {event.step}. {action}: {event.call.name}"
+                        else:
+                            continue
+                        with suppress(TelegramAPIError):
+                            await send_text(
+                                self.bot,
+                                chat_id,
+                                status,
+                                private=handle.task.private_integration is not None,
+                            )
+
             finally:
                 self._chats.pop(task.id, None)
 
@@ -235,10 +271,10 @@ class TelegramInterface:
                     self.bot,
                     chat_id,
                     f"Запрос {key[:8]}\n\n{details}",
-                    private=task.private_calendar,
+                    private=task.private_integration is not None,
                 )
                 prompt = f"{question} Запрос {key[:8]}"
-            if task.private_calendar:
+            if task.private_integration is not None:
                 message = await self.bot.send_message(
                     chat_id,
                     prompt,

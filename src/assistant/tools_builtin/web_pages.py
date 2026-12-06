@@ -4,6 +4,8 @@ import asyncio
 import ipaddress
 import re
 import socket
+from collections.abc import Callable
+from dataclasses import dataclass
 from html.parser import HTMLParser
 
 import httpx
@@ -87,6 +89,13 @@ class PageContent(HTMLParser):
 
 class PageError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class WebDocument:
+    url: str
+    text: str
+    media_type: str
 
 
 def _is_public_address(address: str) -> bool:
@@ -178,41 +187,48 @@ def _passages(blocks: list[str], query: str) -> list[str]:
     return ranked[:4]
 
 
+async def fetch_document(
+    url: str,
+    safety: WebSafetyPolicy,
+    *,
+    accepts: Callable[[str], bool] | None = None,
+) -> WebDocument:
+    current = httpx.URL(url).copy_with(fragment=None)
+    async with (
+        asyncio.timeout(15),
+        httpx.AsyncClient(
+            trust_env=False,
+            follow_redirects=False,
+            timeout=5,
+            limits=httpx.Limits(max_keepalive_connections=0),
+            headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"},
+        ) as client,
+    ):
+        for _ in range(MAX_REDIRECTS + 1):
+            address = str(current)
+            if not safety.permits_url(address) or (accepts is not None and not accepts(address)):
+                raise PageError(HIDDEN_SOURCE)
+            result = await _fetch(client, current)
+            if isinstance(result, httpx.URL):
+                current = result
+                continue
+            data, media_type, encoding = result
+            return WebDocument(address, data.decode(encoding, errors="replace"), media_type)
+    raise PageError("Слишком много перенаправлений")
+
+
 async def read_page(url: str, query: str, safety: WebSafetyPolicy = DEFAULT_WEB_SAFETY) -> WebPage:
     if not safety.permits_url(url):
         return WebPage(requested_url="", error=HIDDEN_SOURCE, filtered=True)
     page = WebPage(requested_url=url)
     try:
-        current = httpx.URL(url).copy_with(fragment=None)
-        async with (
-            asyncio.timeout(15),
-            httpx.AsyncClient(
-                trust_env=False,
-                follow_redirects=False,
-                timeout=5,
-                limits=httpx.Limits(max_keepalive_connections=0),
-                headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"},
-            ) as client,
-        ):
-            for _ in range(MAX_REDIRECTS + 1):
-                if not safety.permits_url(str(current)):
-                    page.filtered = True
-                    raise PageError(HIDDEN_SOURCE)
-                result = await _fetch(client, current)
-                if isinstance(result, httpx.URL):
-                    current = result
-                    continue
-                data, media_type, encoding = result
-                page.url = str(current)
-                break
-            else:
-                raise PageError("Слишком много перенаправлений")
-        text = data.decode(encoding, errors="replace")
-        if media_type == "text/plain":
-            blocks = [" ".join(line.split()) for line in text.splitlines()]
+        document = await fetch_document(url, safety)
+        page.url = document.url
+        if document.media_type == "text/plain":
+            blocks = [" ".join(line.split()) for line in document.text.splitlines()]
         else:
             parser = PageContent()
-            parser.feed(text)
+            parser.feed(document.text)
             parser.close()
             page.title = safety.clean_text(parser.title) or None
             page.published_at = safety.clean_text(parser.published_at or "") or None
@@ -228,6 +244,7 @@ async def read_page(url: str, query: str, safety: WebSafetyPolicy = DEFAULT_WEB_
             page.error = "Не удалось извлечь читаемый текст"
     except PageError as exc:
         page.error = str(exc)
+        page.filtered = str(exc) == HIDDEN_SOURCE
     except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, UnicodeError, LookupError, ValueError):
         page.error = "Не удалось прочитать источник"
     return page

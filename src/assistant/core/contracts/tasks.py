@@ -6,6 +6,7 @@ from uuid import uuid4
 from pydantic import BaseModel, Field
 
 TaskSource = Literal["owner", "autonomous"]
+type PrivateIntegration = Literal["calendar", "github"]
 
 
 class Budget(BaseModel):
@@ -23,3 +24,10 @@ class Task(BaseModel):
     # Канал, из которого пришла задача; добавлено с дефолтом для обратной совместимости.
     interface: str = "cli"
     private_calendar: bool = False
+    private_github: bool = False
+
+    @property
+    def private_integration(self) -> PrivateIntegration | None:
+        if self.private_calendar:
+            return "calendar"
+        return "github" if self.private_github else None

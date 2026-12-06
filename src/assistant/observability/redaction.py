@@ -11,12 +11,12 @@ from assistant.observability.config import get_config
 
 _SECRET_PATTERNS = (
     re.compile(r"\bsk-[A-Za-z0-9_-]{8,}", re.IGNORECASE),
+    re.compile(r"\b(?:github_pat_|gh[pousr]_)[a-z0-9_-]{8,}", re.IGNORECASE),
     re.compile(r"(?i)\b(bearer\s+)[A-Za-z0-9._-]{8,}"),
-    re.compile(r"(?i)([A-Z0-9_]*api[_-]?key\s*[=:]\s*\"?)[^\s\"',;]+"),
-    re.compile(r"(?i)([A-Z0-9_]*password\s*[=:]\s*\"?)[^\s\"',;]+"),
-    re.compile(r"(?i)([A-Z0-9_]*access[_-]?token\s*[=:]\s*\"?)[^\s\"',;]+"),
-    re.compile(r"(?i)([A-Z0-9_]*secret[_-]?key\s*[=:]\s*\"?)[^\s\"',;]+"),
-    re.compile(r"(?i)([A-Z0-9_]*private[_-]?key\s*[=:]\s*\"?)[^\s\"',;]+"),
+    re.compile(
+        r"(?i)(?<![A-Z0-9_])([A-Z0-9_]*(?:api[_-]?key|password|access[_-]?token|"
+        r"secret[_-]?key|private[_-]?key)\s*[=:]\s*\"?)[^\s\"',;]+"
+    ),
 )
 
 # Содержимое по умолчанию в трейсы не попадает: только метаданные события.

@@ -14,8 +14,6 @@ from opentelemetry.trace import Status, StatusCode
 from opentelemetry.util.types import AttributeValue
 
 from assistant.calendar_privacy import (
-    CalendarHistory,
-    CalendarModel,
     calendar_intent,
     explicit_calendar_question,
     without_calendar_turns,
@@ -23,6 +21,8 @@ from assistant.calendar_privacy import (
 from assistant.core.agent import Agent, RunControl
 from assistant.core.contracts import (
     AgentEvent,
+    ApprovalRequested,
+    ApprovalResolved,
     EventSink,
     FinalEvent,
     Message,
@@ -35,7 +35,10 @@ from assistant.core.contracts import (
     TaskResumed,
     Usage,
 )
+from assistant.core.contracts.tasks import PrivateIntegration
 from assistant.core.models import ModelRegistry, ModelRegistryError, ResolvedModel
+from assistant.github import explicit_github_question, github_intent, github_mcp_requested
+from assistant.integration_privacy import IntegrationModel, PrivateHistory
 from assistant.observability.context import bind_task_context
 
 if TYPE_CHECKING:
@@ -89,7 +92,8 @@ class _Job:
     run: AsyncGenerator[AgentEvent] | None = None
     queued_at_ns: int = field(default_factory=time.time_ns)
     queued_position: int = 0
-    calendar_model: CalendarModel | None = None
+    integration_model: IntegrationModel | None = None
+    awaiting_approval: bool = False
 
 
 class AgentRuntime:
@@ -110,14 +114,14 @@ class AgentRuntime:
         self._reminders = reminders
         self.calendar = calendar
         self._liquipedia = liquipedia
-        self._calendar_history: dict[str, CalendarHistory] = {}
+        self._private_history: dict[tuple[str, PrivateIntegration], PrivateHistory] = {}
         self._sessions = sessions
         self._sinks = list(sinks)
         self._stop_callbacks: list[Callable[[], Awaitable[None]]] = []
         self._owner_queue: deque[_Job] = deque()
         self._autonomous_queue: deque[_Job] = deque()
         self._paused: deque[_Job] = deque()
-        self._current: _Job | None = None
+        self._active: dict[str, _Job] = {}
         self._wake = asyncio.Event()
         self._idle = asyncio.Event()
         self._idle.set()
@@ -142,16 +146,23 @@ class AgentRuntime:
     async def load_history(self, session_id: str) -> list[Message]:
         return without_calendar_turns(await self._sessions.load(session_id))
 
-    def forget_calendar_history(self, session_id: str | None = None) -> None:
-        if session_id is None:
-            self._calendar_history.clear()
-        else:
-            self._calendar_history.pop(session_id, None)
+    def forget_private_history(
+        self, *, session_id: str | None = None, integration: PrivateIntegration | None = None
+    ) -> None:
+        for key in tuple(self._private_history):
+            session, scope = key
+            if (session_id is None or session == session_id) and (
+                integration is None or scope == integration
+            ):
+                del self._private_history[key]
 
-    def _recent_calendar(self, session_id: str) -> CalendarHistory | None:
-        recent = self._calendar_history.get(session_id)
+    def _recent_private(
+        self, session_id: str, integration: PrivateIntegration
+    ) -> PrivateHistory | None:
+        key = (session_id, integration)
+        recent = self._private_history.get(key)
         if recent is not None and recent.expired:
-            self.forget_calendar_history(session_id)
+            del self._private_history[key]
             return None
         return recent
 
@@ -181,7 +192,7 @@ class AgentRuntime:
             await self._finish_unstarted(job)
         self._owner_queue.clear()
         self._autonomous_queue.clear()
-        for job in [*self._paused, *([self._current] if self._current else [])]:
+        for job in [*self._paused, *self._active.values()]:
             job.control.cancel()
         self._wake.set()
         try:
@@ -201,7 +212,7 @@ class AgentRuntime:
                 await callback()
             except Exception:
                 logger.exception("Не удалось освободить ресурс при остановке рантайма")
-        self.forget_calendar_history()
+        self.forget_private_history()
         if self._observability is not None:
             self._observability.shutdown()
 
@@ -220,14 +231,42 @@ class AgentRuntime:
     async def submit(self, task: Task) -> TaskHandle:
         if self._closing:
             raise RuntimeClosedError("Рантайм остановлен и не принимает задачи")
-        explicit = explicit_calendar_question(task.text)
-        if explicit is not None:
-            task = task.model_copy(update={"text": explicit, "private_calendar": True})
+        explicit_calendar = explicit_calendar_question(task.text)
+        explicit_github = explicit_github_question(task.text)
+        if explicit_calendar is not None:
+            task = task.model_copy(
+                update={
+                    "text": explicit_calendar,
+                    "private_calendar": True,
+                    "private_github": False,
+                }
+            )
+        elif explicit_github is not None:
+            task = task.model_copy(
+                update={"text": explicit_github, "private_github": True, "private_calendar": False}
+            )
+        elif (
+            task.private_integration is None
+            and task.source == "owner"
+            and (
+                github_mcp_requested(task.text.strip())
+                or github_intent(
+                    task.text.strip(),
+                    repository_creation_enabled=(
+                        self._agent.tools.get("github_create_repository") is not None
+                    ),
+                    followup=self._recent_private(task.session_id, "github") is not None,
+                )
+            )
+        ):
+            task = task.model_copy(update={"private_github": True})
         elif (
             self.calendar is not None
             and task.source == "owner"
+            and task.private_integration is None
             and calendar_intent(
-                task.text.strip(), followup=self._recent_calendar(task.session_id) is not None
+                task.text.strip(),
+                followup=self._recent_private(task.session_id, "calendar") is not None,
             )
         ):
             task = task.model_copy(update={"private_calendar": True})
@@ -241,7 +280,7 @@ class AgentRuntime:
             session_id=task.session_id,
             source=task.source,
             interface=task.interface,
-            private=task.private_calendar,
+            private=task.private_integration is not None,
         ):
             await self._emit(
                 job,
@@ -258,7 +297,7 @@ class AgentRuntime:
                     job.control.cancel()
                     self._finish_unstarted_nowait(job)
                     return True
-        for job in [*self._paused, *([self._current] if self._current else [])]:
+        for job in [*self._paused, *self._active.values()]:
             if job.task.id == task_id:
                 job.control.cancel()
                 self._wake.set()
@@ -267,7 +306,7 @@ class AgentRuntime:
 
     def is_idle(self) -> bool:
         return (
-            self._current is None
+            not self._active
             and not self._owner_queue
             and not self._autonomous_queue
             and not self._paused
@@ -286,6 +325,16 @@ class AgentRuntime:
         return len(self._owner_queue) + len(self._paused) + len(self._autonomous_queue)
 
     def _next_job(self) -> _Job | None:
+        if self._active:
+            if all(
+                job.task.source == "owner" and job.task.interface == "cli" and job.awaiting_approval
+                for job in self._active.values()
+            ):
+                for queued in self._owner_queue:
+                    if queued.task.interface == "telegram":
+                        self._owner_queue.remove(queued)
+                        return queued
+            return None
         for job in self._paused:
             if job.control.is_cancelled:
                 self._paused.remove(job)
@@ -299,22 +348,28 @@ class AgentRuntime:
         return None
 
     async def _work(self) -> None:
-        while True:
-            job = self._next_job()
-            if job is None:
-                self._idle.set()
+        async with asyncio.TaskGroup() as group:
+            while True:
                 self._wake.clear()
-                await self._wake.wait()
-                continue
-            self._idle.clear()
-            self._current = job
-            try:
-                await self._drive(job)
-            except Exception:
-                logger.exception("Сбой рантайма при выполнении задачи %s", job.task.id)
-                await self._fail(job, "Внутренняя ошибка рантайма")
-            finally:
-                self._current = None
+                job = self._next_job()
+                if job is None:
+                    if self.is_idle():
+                        self._idle.set()
+                    await self._wake.wait()
+                    continue
+                self._idle.clear()
+                self._active[job.task.id] = job
+                group.create_task(self._execute_job(job))
+
+    async def _execute_job(self, job: _Job) -> None:
+        try:
+            await self._drive(job)
+        except Exception:
+            logger.exception("Сбой рантайма при выполнении задачи %s", job.task.id)
+            await self._fail(job, "Внутренняя ошибка рантайма")
+        finally:
+            self._active.pop(job.task.id)
+            self._wake.set()
 
     async def _drive(self, job: _Job) -> None:
         task = job.task
@@ -329,7 +384,7 @@ class AgentRuntime:
             session_id=task.session_id,
             source=task.source,
             interface=task.interface,
-            private=task.private_calendar,
+            private=task.private_integration is not None,
         ):
             with self._tracer.start_as_current_span(
                 "assistant.task",
@@ -346,17 +401,18 @@ class AgentRuntime:
                 try:
                     await self._run_job(job, span)
                 except Exception as exc:
-                    if not task.private_calendar:
+                    if task.private_integration is None:
                         span.record_exception(exc)
                     span.set_status(Status(StatusCode.ERROR, type(exc).__name__))
                     raise
 
     async def _run_job(self, job: _Job, span: trace.Span) -> None:
         run = job.run
+        integration = job.task.private_integration
         if run is None:
             model: ResolvedModel | None = None
             history: list[Message] = []
-            if not job.task.private_calendar:
+            if integration is None:
                 history = await self.load_history(job.task.session_id)
             elif job.task.source == "owner" and self._models is not None:
                 try:
@@ -364,9 +420,9 @@ class AgentRuntime:
                 except ModelRegistryError:
                     pass  # Agent.run reports the model selection error.
                 if model is not None:
-                    job.calendar_model = (model.name, model.base_url, model.settings.model)
-                    recent = self._recent_calendar(job.task.session_id)
-                    if recent is not None and recent.model == job.calendar_model:
+                    job.integration_model = (model.name, model.base_url, model.settings.model)
+                    recent = self._recent_private(job.task.session_id, integration)
+                    if recent is not None and recent.model == job.integration_model:
                         history = recent.messages()
             run = job.run = self._agent.run(job.task, history, job.control, resolved_model=model)
         else:
@@ -388,9 +444,9 @@ class AgentRuntime:
                 await self._fail(job, "Агент завершился без финального события")
                 return
             except Exception as e:
-                if job.task.private_calendar:
-                    logger.warning("Сбой в задаче календаря %s (%s)", job.task.id, type(e).__name__)
-                    await self._fail(job, "Не удалось обработать задачу календаря.")
+                if integration is not None:
+                    logger.warning("Сбой приватной задачи %s (%s)", job.task.id, type(e).__name__)
+                    await self._fail(job, "Не удалось обработать приватную задачу.")
                 else:
                     logger.exception("Агент упал при выполнении задачи %s", job.task.id)
                     await self._fail(job, f"{type(e).__name__}: {e}")
@@ -414,13 +470,14 @@ class AgentRuntime:
     async def _save_history(self, job: _Job, event: FinalEvent) -> None:
         if not event.new_messages:
             return
-        if job.task.private_calendar:
-            if job.calendar_model is not None and isinstance(event, RunFinished):
+        integration = job.task.private_integration
+        if integration is not None:
+            if job.integration_model is not None and isinstance(event, RunFinished):
                 session_id = job.task.session_id
-                recent = self._recent_calendar(session_id)
-                if recent is None or recent.model != job.calendar_model:
-                    recent = self._calendar_history[session_id] = CalendarHistory(
-                        job.calendar_model
+                recent = self._recent_private(session_id, integration)
+                if recent is None or recent.model != job.integration_model:
+                    recent = self._private_history[(session_id, integration)] = PrivateHistory(
+                        job.integration_model
                     )
                 recent.append(event.new_messages)
             return
@@ -430,8 +487,11 @@ class AgentRuntime:
             logger.exception("Не удалось сохранить историю задачи %s", job.task.id)
 
     async def _emit(self, job: _Job, event: AgentEvent) -> None:
+        if isinstance(event, ApprovalRequested | ApprovalResolved):
+            job.awaiting_approval = isinstance(event, ApprovalRequested)
+            self._wake.set()
         job.handle.deliver(event)
-        if job.task.private_calendar:
+        if job.task.private_integration is not None:
             return
         for sink in self._sinks:
             try:
