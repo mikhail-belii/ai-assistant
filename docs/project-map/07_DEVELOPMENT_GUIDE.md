@@ -86,6 +86,11 @@ uv run ruff format .   # форматирование
   Прямой адрес провайдера отклоняется.
 - Бюджет в USD задаётся виртуальным ключом LiteLLM (`POST /key/generate` с
   `max_budget`), затем ключ записывается в `LITELLM_API_KEY`.
+- Цены для оценки в `/usage` задаются в `model_info` в `litellm_config.yaml`:
+  `input_cost_per_token`, `output_cost_per_token`,
+  `cache_read_input_token_cost`. Для локальных моделей указывайте явные нули;
+  без цены LiteLLM не вернёт `x-litellm-response-cost`, и вызов будет учтён
+  как нулевой.
 
 ## Песочница (Docker)
 

@@ -15,6 +15,7 @@ from assistant.observability.attributes import (
     usage_attributes,
 )
 from assistant.observability.context import current_context, gateway_metadata
+from assistant.observability.cost import response_cost_usd
 from assistant.observability.metrics import record_usage
 
 logger = logging.getLogger(__name__)
@@ -105,7 +106,7 @@ class OpenAICompatibleEmbedder(Embedder):
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
         return await self._embed(texts)
 
-    def _record_usage(self, payload: object, span: trace.Span) -> None:
+    def _record_usage(self, payload: object, span: trace.Span, headers: httpx.Headers) -> None:
         if not isinstance(payload, dict):
             return
         payload_map = cast(dict[str, object], payload)
@@ -118,6 +119,7 @@ class OpenAICompatibleEmbedder(Embedder):
         self.last_usage = Usage(
             input_tokens=raw_input if isinstance(raw_input, int) else 0,
             output_tokens=raw_output if isinstance(raw_output, int) else 0,
+            cost_usd=response_cost_usd(headers),
         )
         provider = provider_from_base_url(self._base_url)
         purpose = _EMBED_PURPOSE.get()
@@ -157,7 +159,7 @@ class OpenAICompatibleEmbedder(Embedder):
             )
             resp.raise_for_status()
             payload: object = resp.json()
-            self._record_usage(payload, span)
+            self._record_usage(payload, span, resp.headers)
             payload_map = cast(dict[str, object], payload) if isinstance(payload, dict) else {}
             raw_data = payload_map.get("data", [])
 

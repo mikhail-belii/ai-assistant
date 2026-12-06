@@ -7,11 +7,22 @@ model_list:
       # Ollama слушает на хосте; из контейнера он доступен через host.docker.internal.
       api_base: http://host.docker.internal:11434
       api_key: ollama
+    model_info:
+      # Локальная модель: явные нули, чтобы LiteLLM знал цену и возвращал
+      # x-litellm-response-cost: 0.0, а /usage показывал $0.00.
+      input_cost_per_token: 0
+      output_cost_per_token: 0
 
   - model_name: deepseek-flash
     litellm_params:
       model: deepseek/deepseek-flash
       api_key: os.environ/DEEPSEEK_API_KEY
+    model_info:
+      # DeepSeek V4.1 Flash, пиковые цены за токен (off-peak вдвое ниже):
+      # input cache miss $0.30/1M, cache hit $0.006/1M, output $1.20/1M.
+      input_cost_per_token: 0.0000003
+      output_cost_per_token: 0.0000012
+      cache_read_input_token_cost: 0.000000006
 
   # Embedding-алиасы: те же модели доступны через /v1/embeddings шлюза.
   - model_name: bge-m3
@@ -19,17 +30,27 @@ model_list:
       model: ollama/bge-m3
       api_base: http://host.docker.internal:11434
       api_key: ollama
+    model_info:
+      input_cost_per_token: 0
+      output_cost_per_token: 0
 
   - model_name: nomic-embed-text
     litellm_params:
       model: ollama/nomic-embed-text
       api_base: http://host.docker.internal:11434
       api_key: ollama
+    model_info:
+      input_cost_per_token: 0
+      output_cost_per_token: 0
 
   - model_name: text-embedding-3-small
     litellm_params:
       model: openai/text-embedding-3-small
       api_key: os.environ/OPENAI_API_KEY
+    model_info:
+      # $0.02 за 1M токенов; у embeddings нет выходных токенов.
+      input_cost_per_token: 0.00000002
+      output_cost_per_token: 0
 
 litellm_settings:
   # Не передавать провайдеру параметры, которые он не поддерживает.

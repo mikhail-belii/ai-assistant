@@ -48,6 +48,42 @@ async def test_embed_reuses_one_http_client(monkeypatch: pytest.MonkeyPatch) -> 
     )
 
 
+class _CostTransport(httpx.AsyncBaseTransport):
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        del request
+        return httpx.Response(
+            200,
+            headers={"x-litellm-response-cost": "0.00002"},
+            json={
+                "data": [{"index": 0, "embedding": [0.1, 0.2]}],
+                "usage": {"prompt_tokens": 7, "total_tokens": 7},
+            },
+        )
+
+
+@pytest.mark.asyncio
+async def test_embed_reads_cost_from_gateway_headers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport = _CostTransport()
+    original = httpx.AsyncClient
+
+    def factory(**kwargs: Any) -> httpx.AsyncClient:
+        return original(transport=transport, **kwargs)
+
+    monkeypatch.setattr("assistant.memory.embedder.httpx.AsyncClient", factory)
+    embedder = OpenAICompatibleEmbedder(
+        model="text-embedding-3-small",
+        base_url="http://localhost:4000",
+        api_key="sk-gateway",
+    )
+
+    await embedder.embed(["текст"])
+
+    assert embedder.last_usage.input_tokens == 7
+    assert embedder.last_usage.cost_usd == pytest.approx(0.00002)
+
+
 @pytest.mark.asyncio
 async def test_aclose_releases_client_and_allows_new_one(
     monkeypatch: pytest.MonkeyPatch,

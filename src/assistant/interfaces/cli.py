@@ -42,6 +42,7 @@ from assistant.interfaces.display import OutputCategory, OutputFilter
 from assistant.interfaces.telegram import TelegramInterface, send_text
 from assistant.interfaces.welcome import prompt_text, render_welcome
 from assistant.observability import configure_logging, set_interface
+from assistant.observability.cost import format_cost_usd
 from assistant.reminders import Channel, ReminderDelivery
 from assistant.tools_builtin.reminders import CreateReminderTool
 
@@ -132,6 +133,10 @@ def _lines(name: str, text: str, duration_ms: int | None = None) -> list[str]:
     lines.extend(f"  {line}" if line else "" for line in text.rstrip("\n").splitlines())
     lines.append(f"[/{label}]")
     return lines
+
+
+def _cost_suffix(cost_usd: float) -> str:
+    return f", {format_cost_usd(cost_usd)}" if cost_usd > 0 else ""
 
 
 def _call_text(call: ToolCall) -> str:
@@ -256,7 +261,8 @@ class ConsoleRenderer:
             case LLMResponded():
                 self.tag(
                     "шаг",
-                    f"{event.step}: {event.usage.input_tokens}→{event.usage.output_tokens} ток.",
+                    f"{event.step}: {event.usage.input_tokens}→{event.usage.output_tokens} ток."
+                    f"{_cost_suffix(event.usage.cost_usd)}",
                     OutputCategory.STEPS,
                     duration_ms=event.duration_ms,
                 )
@@ -267,7 +273,8 @@ class ConsoleRenderer:
                     "контекст",
                     f"пересказ: {event.summarized_messages} сообщений → сводка, "
                     f"~{event.tokens_before}→~{event.tokens_after} ток., "
-                    f"пересказ стоил {event.usage.total_tokens} ток.",
+                    f"пересказ стоил {event.usage.total_tokens} ток."
+                    f"{_cost_suffix(event.usage.cost_usd)}",
                     OutputCategory.CONTEXT,
                 )
             case ContextCompacted():
@@ -310,7 +317,8 @@ class ConsoleRenderer:
                 print(f"\nАссистент{note}: {event.answer}")
                 self.tag(
                     "итог",
-                    f"шагов: {event.steps}, токенов: {event.usage.total_tokens}",
+                    f"шагов: {event.steps}, токенов: {event.usage.total_tokens}"
+                    f"{_cost_suffix(event.usage.cost_usd)}",
                     OutputCategory.SUMMARY,
                 )
             case RunFailed():

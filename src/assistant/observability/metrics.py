@@ -25,8 +25,8 @@ def _meter() -> otel_metrics.Meter:
     return otel_metrics.get_meter(_METER_NAME, _METER_VERSION)
 
 
-def _counter(name: str, description: str) -> otel_metrics.Counter:
-    return _meter().create_counter(name, unit="1", description=description)
+def _counter(name: str, description: str, unit: str = "1") -> otel_metrics.Counter:
+    return _meter().create_counter(name, unit=unit, description=description)
 
 
 def record_task_queued(source: str, interface: str) -> None:
@@ -51,6 +51,12 @@ def record_tokens(usage: Usage, *, model: str, provider: str, purpose: str) -> N
     counter.add(usage.input_tokens, {**labels, "token_type": "input"})
     counter.add(usage.output_tokens, {**labels, "token_type": "output"})
     counter.add(usage.cached_tokens, {**labels, "token_type": "cached"})
+    if usage.cost_usd > 0:
+        _counter(
+            "assistant.llm.cost",
+            "Оценка стоимости вызовов моделей по тарифам шлюза",
+            unit="USD",
+        ).add(usage.cost_usd, labels)
 
 
 def record_error(error_type: str) -> None:
@@ -101,6 +107,7 @@ def record_usage(
             source=source,
             interface=interface,
             purpose=purpose,
+            cost_usd=usage.cost_usd,
         )
     )
 

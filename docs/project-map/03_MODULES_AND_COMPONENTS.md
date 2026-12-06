@@ -182,11 +182,12 @@ Phoenix (проект `ai-assistant`).
 |---|---|---|
 | `config.py` | `ObservabilityConfig` | флаги, endpoint, протокол, сэмплирование, ретенция из env |
 | `provider.py` | `Observability` | настройка `TracerProvider` / `MeterProvider`, `force_flush`, `shutdown` |
-| `sink.py` | `OtelEventSink` | события агента → спаны и метрики (`assistant.llm.tokens`, `assistant.tasks`, `assistant.errors`, `assistant.approvals`, `assistant.tools.calls`) |
+| `sink.py` | `OtelEventSink` | события агента → спаны и метрики (`assistant.llm.tokens`, `assistant.llm.cost`, `assistant.tasks`, `assistant.errors`, `assistant.approvals`, `assistant.tools.calls`) |
 | `metrics.py` | `record_event`, `record_usage` | накопительные счётчики с безопасными метками |
+| `cost.py` | `response_cost_usd`, `format_cost_usd` | стоимость из заголовка `x-litellm-response-cost` и её формат для интерфейса |
 | `logging.py`, `context.py` | `configure_logging`, `bind_task_context`, `gateway_metadata` | корреляция логов по `task_id` / `trace_id` / `span_id`; метаданные для LiteLLM |
 | `sampling.py`, `redaction.py` | адаптивная выборка, `mask_secrets` | конфиденциальность: тексты не попадают в телеметрию по умолчанию |
-| `usage.py` | `UsageStore` | локальный учёт токенов в `.assistant/usage.db` и команда `/usage` |
+| `usage.py` | `UsageStore` | локальный учёт токенов и стоимости в `.assistant/usage.db` и команда `/usage` |
 
 ## testing — заглушки для тестов
 

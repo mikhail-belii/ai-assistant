@@ -41,6 +41,7 @@ from assistant.interfaces.google_calendar_auth import (
     prepare_calendar_settings,
     revoke_calendar,
 )
+from assistant.observability.cost import format_cost_usd
 from assistant.observability.usage import get_usage_store
 from assistant.skills.invocation import skill_request, web_research_query
 
@@ -201,7 +202,10 @@ class CommandHandler:
                 self._config,
                 "настройки: /config [list|get <имя>|set <имя> <значение>]",
             ),
-            "/usage": (self._usage, "учёт токенов за today/7d: /usage [today|7d]"),
+            "/usage": (
+                self._usage,
+                "учёт токенов и стоимости за today/7d: /usage [today|7d]",
+            ),
             "/show": (self._show, "видимость системных выводов: /show [категория] [on|off]"),
             "/sandbox": (self._sandbox, "песочница: /sandbox [local|docker|образ|check|suggest]"),
             "/calendar": (
@@ -623,7 +627,12 @@ class CommandHandler:
             f"Токены за {period}: {totals.tokens} "
             f"(input {totals.input_tokens}, output {totals.output_tokens}, "
             f"cache {totals.cached_tokens}; {totals.events} запросов)",
+            f"Стоимость за {period}: {format_cost_usd(totals.cost_usd)} (оценка по тарифам шлюза)",
         ]
+        by_model = store.cost_by_model_since(since)
+        if by_model:
+            parts = ", ".join(f"{model} {format_cost_usd(cost)}" for model, cost in by_model)
+            lines.append(f"По моделям: {parts}")
         by_purpose = store.tokens_by_purpose_since(since)
         if by_purpose:
             parts = ", ".join(f"{name} {tokens}" for name, tokens in sorted(by_purpose.items()))
