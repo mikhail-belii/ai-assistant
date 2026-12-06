@@ -37,7 +37,7 @@ from assistant.core.contracts import (
 )
 from assistant.core.contracts.tasks import PrivateIntegration
 from assistant.core.models import ModelRegistry, ModelRegistryError, ResolvedModel
-from assistant.github import explicit_github_question, github_intent, github_mcp_requested
+from assistant.github import explicit_github_question, github_intent
 from assistant.integration_privacy import IntegrationModel, PrivateHistory
 from assistant.observability.context import bind_task_context
 
@@ -245,20 +245,7 @@ class AgentRuntime:
             task = task.model_copy(
                 update={"text": explicit_github, "private_github": True, "private_calendar": False}
             )
-        elif (
-            task.private_integration is None
-            and task.source == "owner"
-            and (
-                github_mcp_requested(task.text.strip())
-                or github_intent(
-                    task.text.strip(),
-                    repository_creation_enabled=(
-                        self._agent.tools.get("github_create_repository") is not None
-                    ),
-                    followup=self._recent_private(task.session_id, "github") is not None,
-                )
-            )
-        ):
+        elif task.private_integration is None and github_intent(task.text):
             task = task.model_copy(update={"private_github": True})
         elif (
             self.calendar is not None

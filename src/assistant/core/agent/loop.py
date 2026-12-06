@@ -200,13 +200,15 @@ class Agent:
                 if integration is not None:
                     resource = "календарю" if integration == "calendar" else "GitHub"
                     if task.source != "owner" or not available:
+                        if integration == "calendar":
+                            answer = "Личный календарь доступен владельцу после подключения."
+                        elif task.source != "owner":
+                            answer = "Операции GitHub MCP доступны только по поручению владельца."
+                        else:
+                            answer = "GitHub MCP недоступен. Проверьте /github status."
                         yield RunFinished(
                             task_id=task.id,
-                            answer=(
-                                "Личный календарь доступен владельцу после подключения."
-                                if integration == "calendar"
-                                else "Настройте GitHub. Состояние — /github status."
-                            ),
+                            answer=answer,
                             stop_reason="completed",
                             steps=0,
                             usage=Usage(),

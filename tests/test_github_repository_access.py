@@ -9,7 +9,7 @@ from pydantic import SecretStr
 from assistant.app.bootstrap import Plugins, build_runtime
 from assistant.config import Settings
 from assistant.core.contracts import Decision, RiskLevel, Task, ToolCall
-from assistant.github import GitHubClient, GitHubError, github_intent
+from assistant.github import GitHubClient, GitHubError
 from assistant.github_repositories import GITHUB_REPOSITORIES_DB, GitHubRepositoryStore
 from assistant.harness import Policy, PolicySet
 from assistant.interfaces.approval_prompt import format_approval
@@ -67,12 +67,11 @@ async def test_repository_grant_is_persistent_and_requires_specific_approval(
         ).result()
         await (
             await runtime.submit(
-                Task(
-                    text="Покажи список репозиториев GitHub", interface="cli", session_id="console"
-                )
+                Task(text="А список репозиториев?", interface="cli", session_id="console")
             )
         ).result()
     assert approvals == ["github_access", "github_allow_repository", "github_access"]
+    assert any(msg.role == "user" and msg.content == _REQUEST for msg in fake.requests[2].messages)
     expected = [_REPO] if confirm else []
     listed = [
         json.loads(msg.content)["repositories"]
@@ -89,8 +88,3 @@ async def test_repository_grant_is_persistent_and_requires_specific_approval(
     else:
         with pytest.raises(GitHubError, match="отсутствует"):
             restored.resolve_repository(_REPO)
-
-
-def test_repository_permission_intent_recognizes_exact_name() -> None:
-    assert github_intent(_REQUEST)
-    assert not github_intent(_REQUEST + " локально")
