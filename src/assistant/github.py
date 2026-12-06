@@ -11,7 +11,15 @@ from typing import Literal
 from unicodedata import category
 
 import httpx
-from pydantic import BaseModel, Field, JsonValue, SecretStr, TypeAdapter, ValidationError
+from pydantic import (
+    BaseModel,
+    Field,
+    JsonValue,
+    SecretStr,
+    StrictBool,
+    TypeAdapter,
+    ValidationError,
+)
 
 from assistant.core.contracts import ToolError
 from assistant.github_mcp import (
@@ -33,11 +41,15 @@ from assistant.tools_builtin.filesystem import is_secret
 
 type ItemKind = Literal["issues", "pulls"]
 type ItemState = Literal["open", "closed", "all"]
+type ReviewEvent = Literal["COMMENT", "APPROVE", "REQUEST_CHANGES"]
+type MergeMethod = Literal["merge", "squash", "rebase"]
 
 _OWNER = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9-]{0,38}")
 _REPOSITORY = re.compile(r"[a-zA-Z0-9_.-]{1,100}")
 _RECENT_WRITES = 64
 _MAX_BLOB_BYTES = 200_000
+_PR_FILES_PER_PAGE = 5
+_PR_PATCH_CHARS = 2400
 _TEXT_MODES = {"100644", "100755"}
 _SHA = re.compile(r"[0-9a-f]{40}")
 _SECRET = re.compile(
@@ -166,6 +178,7 @@ class _User(BaseModel):
 
 class _PullBranch(BaseModel):
     ref: str
+    sha: str | None = None
 
 
 class GitHubItem(BaseModel):
@@ -177,6 +190,8 @@ class GitHubItem(BaseModel):
     updated_at: str | None = None
     draft: bool | None = None
     merged: bool | None = None
+    mergeable_state: str | None = None
+    changed_files: int | None = None
     pull_request: dict[str, JsonValue] | None = None
     head: _PullBranch | None = None
     base: _PullBranch | None = None
@@ -264,6 +279,61 @@ class _WriteReceipt(BaseModel):
     url: str
 
 
+class _PullFile(BaseModel):
+    filename: str
+    previous_filename: str | None = None
+    status: str = ""
+    additions: int = 0
+    deletions: int = 0
+    patch: str | None = None
+
+    def summary(self) -> dict[str, object]:
+        try:
+            path = repository_path(self.filename)
+            previous = repository_path(self.previous_filename) if self.previous_filename else None
+        except ValueError:
+            return {"patch_omitted": True, "reason": "restricted_path"}
+        patch = self.patch
+        has_secret = patch is not None and contains_secret(patch)
+        patch_truncated = patch is not None and (
+            len(patch) > _PR_PATCH_CHARS
+            or sum(line.startswith(("+", "-")) for line in patch.splitlines())
+            < self.additions + self.deletions
+        )
+        return {
+            "path": path,
+            "previous_path": previous,
+            "status": _text(self.status, 32),
+            "additions": self.additions,
+            "deletions": self.deletions,
+            "patch": _text(patch, _PR_PATCH_CHARS)
+            if patch is not None and not has_secret
+            else None,
+            "patch_omitted": not patch or has_secret,
+            "patch_truncated": patch_truncated,
+        }
+
+
+class _PullCheck(BaseModel):
+    name: str
+    status: str
+    conclusion: str | None = None
+
+
+class _PullChecks(BaseModel):
+    total_count: int
+    check_runs: list[_PullCheck]
+
+
+class _ReviewReceipt(BaseModel):
+    message: Literal["pull request review submitted successfully"]
+
+
+class _MergeReceipt(BaseModel):
+    merged: StrictBool
+    sha: str | None = None
+
+
 _ITEM = TypeAdapter(GitHubItem)
 _ITEMS = TypeAdapter(list[GitHubItem])
 _ISSUE_PAGE = TypeAdapter(_IssuePage)
@@ -274,6 +344,10 @@ _TREE = TypeAdapter(_Tree)
 _REF = TypeAdapter(_Ref)
 _GIT_OBJECT = TypeAdapter(_GitObject)
 _WRITE_RECEIPT = TypeAdapter(_WriteReceipt)
+_PULL_FILES = TypeAdapter(list[_PullFile])
+_PULL_CHECKS = TypeAdapter(_PullChecks)
+_REVIEW_RECEIPT = TypeAdapter(_ReviewReceipt)
+_MERGE_RECEIPT = TypeAdapter(_MergeReceipt)
 
 
 def _target(repository: str) -> McpArguments:
@@ -401,6 +475,212 @@ class GitHubClient:
         async with self._mcp.session() as mcp:
             item = await self._get_item(mcp, repository, kind, number)
         return item.summary(repository, kind, detail=True)
+
+    async def review_pull(
+        self,
+        repository: str,
+        number: int,
+        page: int,
+        *,
+        expected_head_sha: str | None = None,
+        expected_base_sha: str | None = None,
+    ) -> dict[str, object]:
+        if page > 1 and (expected_head_sha is None or expected_base_sha is None):
+            raise GitHubError("Для следующей страницы передайте SHA обеих веток из первой.")
+        repository = self.resolve_repository(repository)
+        params = {
+            **_target(repository),
+            "pullNumber": number,
+            "page": page,
+            "perPage": _PR_FILES_PER_PAGE,
+        }
+        checks: _PullChecks | None = None
+        async with self._mcp.session() as mcp:
+            item = await self._get_item(mcp, repository, "pulls", number)
+            head = _pull_ref(item.head)
+            base = _pull_ref(item.base)
+            if (expected_head_sha is not None and head[1] != expected_head_sha) or (
+                expected_base_sha is not None and base[1] != expected_base_sha
+            ):
+                raise GitHubError("Версия PR изменилась. Начните ревью с первой страницы.")
+            files = _decode(
+                await mcp.call("pull_request_read", {**params, "method": "get_files"}),
+                _PULL_FILES,
+            )
+            if page == 1:
+                try:
+                    checks = _decode(
+                        await mcp.call(
+                            "pull_request_read",
+                            {
+                                **params,
+                                "method": "get_check_runs",
+                                "perPage": 20,
+                            },
+                        ),
+                        _PULL_CHECKS,
+                    )
+                except GitHubError:
+                    # Check runs can require additional token permissions.
+                    pass
+            current = await self._get_item(mcp, repository, "pulls", number)
+            if _pull_ref(current.head) != head or _pull_ref(current.base) != base:
+                raise GitHubError("Версия PR изменилась во время чтения. Повторите ревью.")
+        if item.changed_files is None:
+            has_next = len(files) == _PR_FILES_PER_PAGE
+        else:
+            has_next = page * _PR_FILES_PER_PAGE < item.changed_files
+        return {
+            **item.summary(repository, "pulls", detail=page == 1),
+            "head": head[0],
+            "head_sha": head[1],
+            "base": base[0],
+            "base_sha": base[1],
+            "mergeable_state": _text(item.mergeable_state or "unknown", 40),
+            "files": [file.summary() for file in files[:_PR_FILES_PER_PAGE]],
+            "next_page": page + 1 if has_next else None,
+            "checks": None
+            if checks is None
+            else {
+                "total_count": checks.total_count,
+                "runs": [
+                    {
+                        "name": _text(run.name, 120),
+                        "status": _text(run.status, 32),
+                        "conclusion": _text(run.conclusion, 32) if run.conclusion else None,
+                    }
+                    for run in checks.check_runs[:20]
+                ],
+            },
+        }
+
+    async def submit_pull_review(
+        self,
+        task_id: str,
+        repository: str,
+        number: int,
+        *,
+        head_sha: str,
+        event: ReviewEvent,
+        body: str,
+    ) -> dict[str, object]:
+        if not self.write_enabled:
+            raise GitHubError("Запись в GitHub отключена.")
+        if contains_secret(body):
+            raise GitHubError("Удалите из текста ревью значения, похожие на секреты.")
+        repository = self.resolve_repository(repository)
+        payload = json.dumps([head_sha, event, body], ensure_ascii=False).encode()
+        key = (task_id, f"{repository}/pull/{number}/review", hashlib.sha256(payload).hexdigest())
+        async with self._write_lock:
+            if key in self._writes:
+                if (previous := self._writes[key]) is not None:
+                    return previous
+                raise GitHubMcpUncertainWrite(
+                    "Результат публикации ревью неизвестен. Проверьте PR в GitHub."
+                )
+            async with self._mcp.session() as mcp:
+                item = await self._get_item(mcp, repository, "pulls", number)
+                if _pull_ref(item.head)[1] != head_sha:
+                    raise GitHubError("В PR появился другой коммит. Обновите ревью.")
+                if item.state != "open" or item.merged:
+                    raise GitHubError("Ревью публикуется для открытого PR.")
+                if event != "COMMENT" and item.user is not None:
+                    reviewer = _decode(await mcp.call("get_me", {}), _USER)
+                    if reviewer.login.casefold() == item.user.login.casefold():
+                        raise GitHubError("Для собственного PR опубликуйте ревью с типом COMMENT.")
+                self._mark_pending(key)
+                try:
+                    response = await mcp.call(
+                        "pull_request_review_write",
+                        {
+                            **_target(repository),
+                            "pullNumber": number,
+                            "method": "create",
+                            "commitID": head_sha,
+                            "event": event,
+                            "body": body,
+                        },
+                    )
+                except GitHubMcpUncertainWrite:
+                    raise
+                except GitHubError:
+                    self._writes.pop(key)
+                    raise
+                try:
+                    _decode(response, _REVIEW_RECEIPT)
+                except GitHubError:
+                    raise GitHubMcpUncertainWrite(
+                        "GitHub MCP не подтвердил публикацию ревью. Проверьте PR в GitHub."
+                    ) from None
+            result: dict[str, object] = {
+                "published": True,
+                "event": event,
+                "head_sha": head_sha,
+                "url": f"https://github.com/{repository}/pull/{number}",
+            }
+            self._writes[key] = result
+            return result
+
+    async def merge_pull(
+        self,
+        repository: str,
+        number: int,
+        *,
+        base: str,
+        base_sha: str,
+        head_sha: str,
+        method: MergeMethod,
+    ) -> dict[str, object]:
+        if not self.write_enabled:
+            raise GitHubError("Запись в GitHub отключена.")
+        repository = self.resolve_repository(repository)
+        url = f"https://github.com/{repository}/pull/{number}"
+        async with self._write_lock, self._mcp.session() as mcp:
+            item = await self._get_item(mcp, repository, "pulls", number)
+            current_base = _pull_ref(item.base)
+            if _pull_ref(item.head)[1] != head_sha or current_base[0] != base:
+                raise GitHubError("Коммит или целевая ветка PR изменились. Обновите ревью.")
+            if item.merged:
+                return {"merged": True, "already_merged": True, "base": base, "url": url}
+            if current_base[1] != base_sha:
+                raise GitHubError("Целевая ветка получила новый коммит. Обновите ревью.")
+            if item.state != "open" or item.draft is not False:
+                raise GitHubError("Для слияния нужен открытый PR, готовый к ревью.")
+            if item.mergeable_state == "dirty":
+                raise GitHubError("GitHub сообщает о конфликтах слияния в PR.")
+            payload = await mcp.call(
+                "merge_pull_request",
+                {
+                    **_target(repository),
+                    "pullNumber": number,
+                    "merge_method": method,
+                    "expectedHeadSha": head_sha,
+                },
+            )
+            try:
+                receipt = _decode(payload, _MERGE_RECEIPT)
+            except GitHubError:
+                raise GitHubMcpUncertainWrite(
+                    "GitHub MCP не подтвердил результат слияния. Проверьте PR в GitHub."
+                ) from None
+        if not receipt.merged:
+            raise GitHubError("GitHub отказал в слиянии. Проверьте ревью и правила ветки.")
+        if receipt.sha is None or not _SHA.fullmatch(receipt.sha):
+            raise GitHubMcpUncertainWrite(
+                "GitHub MCP не подтвердил коммит слияния. Проверьте PR в GitHub."
+            )
+        return {
+            "merged": True,
+            "merge_sha": receipt.sha,
+            "base": base,
+            "method": method,
+            "url": url,
+        }
+
+    def _mark_pending(self, key: tuple[str, str, str]) -> None:
+        self._writes[key] = None
+        if len(self._writes) > _RECENT_WRITES:
+            self._writes.popitem(last=False)
 
     async def list_runs(
         self, repository: str, page: int, branch: str | None
@@ -768,9 +1048,7 @@ class GitHubClient:
                     )
                 return existing
             async with self._mcp.session() as mcp:
-                self._writes[key] = None
-                if len(self._writes) > _RECENT_WRITES:
-                    self._writes.popitem(last=False)
+                self._mark_pending(key)
                 params = _target(repository)
                 params.update(body)
                 try:
@@ -811,6 +1089,15 @@ class GitHubClient:
                 result = item.summary(repository, kind)
                 self._writes[key] = result
                 return result
+
+
+def _pull_ref(branch: _PullBranch | None) -> tuple[str, str]:
+    if branch is not None and branch.sha is not None and _SHA.fullmatch(branch.sha):
+        try:
+            return branch_name(branch.ref), branch.sha
+        except ValueError:
+            pass
+    raise GitHubError("GitHub MCP не подтвердил ветки или коммиты PR.")
 
 
 def _listable(name: str) -> bool:

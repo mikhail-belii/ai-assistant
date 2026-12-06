@@ -140,6 +140,8 @@
 | `github_list_repositories`, `github_list_items`, `github_get_item`, `github_list_runs` | `github.py` | SAFE | доступные репозитории, задачи, PR и запуски Actions |
 | `github_allow_repository` | `github.py` | DANGEROUS | сохранить подтверждённый доступ к репозиторию |
 | `github_create_issue`, `github_create_pull`, `github_create_draft_pull` | `github.py` | DANGEROUS | подтверждаемая запись при включённом режиме |
+| `github_review_pull` | `github.py` | SAFE | страницы диффа PR, проверяемые SHA и статусы CI |
+| `github_submit_pull_review`, `github_merge_pull` | `github.py` | DANGEROUS | подтверждаемая публикация ревью и слияние проверенного PR |
 | `github_list_files`, `github_read_file` | `github.py` | SAFE | дерево ветки и текстовые файлы из зафиксированного коммита |
 | `github_publish_commit` | `github.py` | DANGEROUS | публикация подтверждённого коммита в новой ветке |
 | `github_create_repository` | `github.py` | DANGEROUS | личный или организационный репозиторий у настроенного владельца |
@@ -165,8 +167,8 @@
 
 `GitHubClient` обращается к GitHub MCP, проверяет репозиторий по локальному
 списку и сводит ответ к данным, нужным для задачи. Для записей отдельно хранит
-результат issue или PR в рамках задачи, чтобы повтор того же вызова не создавал
-дубликат.
+результат issue, PR или опубликованного ревью в рамках задачи, чтобы повтор
+того же вызова не создавал дубликат.
 
 ## github_repositories.py
 
