@@ -103,6 +103,7 @@ class Settings(BaseSettings):
     sandbox_docker_network: str = "none"
     builtin_tools: bool = True
     mcp_servers: list[StdioMcpServer] = Field(default_factory=lambda: list[StdioMcpServer]())
+    web_call_limit: int = Field(default=2, ge=1, le=12)
     web_profile: Literal["protected", "adult"] = "protected"
     web_allowed_domains: tuple[str, ...] = ()
     web_blocked_domains: tuple[str, ...] = ()

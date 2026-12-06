@@ -41,6 +41,9 @@ class PageContent(HTMLParser):
         self._title: list[str] = []
         self._current: list[str] = []
         self.blocks: list[str] = []
+        self.table_samples: list[str] = []
+        self._table_start: int | None = None
+        self._header = False
         self.published_at: str | None = None
 
     @property
@@ -62,10 +65,27 @@ class PageContent(HTMLParser):
                     self.published_at = date[:80]
         if tag in _BLOCKS:
             self._flush()
+        if not self._hidden:
+            if tag == "table":
+                self._table_start = None
+            elif tag == "tr":
+                if self._table_start is None:
+                    self._table_start = len(self.blocks)
+                    self._header = False
+            elif tag in {"th", "td"}:
+                if tag == "th" and self._table_start == len(self.blocks):
+                    self._header = True
+                self._current.append(" ")
 
     def handle_endtag(self, tag: str) -> None:
         if tag in _BLOCKS:
             self._flush()
+        if tag == "table" and not self._hidden and self._table_start is not None:
+            rows = self.blocks[self._table_start : self._table_start + 4]
+            sample = "\n".join(rows)
+            if self._header and len(rows) >= 2 and len(sample) <= 320:
+                self.table_samples.append(sample)
+            self._table_start = None
         if tag == "title":
             self._in_title = False
         if self._hidden and self._hidden[-1] == tag:
@@ -269,7 +289,13 @@ async def read_page(url: str, query: str, safety: WebSafetyPolicy = DEFAULT_WEB_
             page.published_at = safety.clean_text(parser.published_at or "") or None
             if parser.title and page.title is None:
                 return WebPage(requested_url="", error=HIDDEN_SOURCE, filtered=True)
-            blocks = parser.blocks
+            # Keep short numeric rows attached to their headings through passage ranking.
+            terms = search_terms(query)
+            blocks = [
+                f"{page.title or ''}\n{sample}".strip()
+                for sample in parser.table_samples
+                if terms & search_terms(sample)
+            ] + parser.blocks
         clean_blocks = [safety.clean_text(block) for block in blocks]
         page.filtered = clean_blocks != blocks
         page.passages = _passages([block for block in clean_blocks if block], query)

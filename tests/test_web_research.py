@@ -228,7 +228,12 @@ async def test_search_reads_ranked_sites_and_replaces_unusable_sources(
             url=_URL if url == redirect else url,
             title="Source title",
             published_at="2026-10-19",
-            passages=["Первая проверка", "Second passage", "Third passage", "Fourth passage"],
+            passages=[
+                "Первая проверка" if url != backup else "Вторая проверка",
+                "Second passage",
+                "Third passage",
+                "Fourth passage",
+            ],
         )
 
     monkeypatch.setattr(web, "_search_provider", search)
@@ -242,9 +247,10 @@ async def test_search_reads_ranked_sites_and_replaces_unusable_sources(
     assert data["attempted_sources"] == 4
     assert data["results"] == []
     assert [item["url"] for item in data["sources"]] == [_URL, backup]
-    assert all(
-        item["passages"] == ["Первая проверка", "Second passage"] for item in data["sources"]
-    )
+    assert [item["passages"] for item in data["sources"]] == [
+        ["Первая проверка"],
+        ["Вторая проверка"],
+    ]
     assert blocked not in result.content and redirect not in result.content
     await reader.run(web.WebReadArgs(urls=[_URL], query="проверка"), ctx)
     assert calls == [_URL, blocked, redirect, backup]
@@ -286,7 +292,8 @@ async def test_exact_document_title_can_outrank_generic_top_links(
     ctx = ToolContext(task=Task(text="Найди RFC"), workdir=tmp_path)
     result = await web.WebSearchTool().run(web.WebSearchArgs(query="RFC 9114 HTTP"), ctx)
     assert not result.is_error
-    assert calls == [official, generic, unrelated]
+    assert calls == [official, generic, unrelated, "https://second.example/reference"]
+    assert len(json.loads(result.content)["sources"]) == 1
     assert json.loads(result.content)["sources"][0]["passages"] == [
         "RFC 9114 was published in June 2022."
     ]
@@ -560,3 +567,122 @@ def test_adult_profile_preserves_privacy_and_custom_rules() -> None:
     assert policy.clean_text("Площадь 5 м². Связь: person@example.org.") == (
         "Площадь 5 м². Связь: [скрыто]."
     )
+
+
+async def test_short_table_rows_keep_headers_and_dates(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fetch(url: str, safety: WebSafetyPolicy) -> web_pages.WebDocument:
+        return web_pages.WebDocument(
+            url,
+            "<title>Ключевая ставка</title><table><tr><th>Дата</th><th>Ставка</th></tr>"
+            "<tr><td>01.02.2026</td><td>12,00</td></tr></table>",
+            "text/html",
+        )
+
+    monkeypatch.setattr(web_pages, "fetch_document", fetch)
+    page = await web_pages.read_page(_URL, "ключевая ставка")
+    assert "Дата Ставка\n01.02.2026 12,00" in page.passages[0]
+
+
+async def test_fast_search_prefers_primary_and_keeps_conflicting_evidence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    primary = "https://www.cbr.ru/rates"
+    news = "https://news.example/rates"
+    calls: list[str] = []
+    query = "ключевая ставка"
+
+    async def search(
+        client: httpx.AsyncClient,
+        provider: web.SearchProvider,
+        args: web.WebSearchArgs,
+        safety: WebSafetyPolicy,
+    ) -> web.ProviderResult:
+        calls.append(provider.name)
+        return [(url, query) for url in (news, "https://cbr.ru.bad.org/", primary)], None, 0
+
+    async def read(url: str, query: str, safety: WebSafetyPolicy) -> web_pages.WebPage:
+        calls.append(url)
+        value = "12%" if url == primary else "13%"
+        return web_pages.WebPage(
+            requested_url=url,
+            url=url,
+            passages=[f"{query} {value}. " + "Контекст. " * 60, "Фон. " * 120],
+        )
+
+    monkeypatch.setattr(web, "_search_provider", search)
+    monkeypatch.setattr(web, "read_page", read)
+    ctx = ToolContext(task=Task(text=query), workdir=tmp_path)
+    result = await web.WebSearchTool().run(web.WebSearchArgs(query=query), ctx)
+    assert calls == ["Bing", primary, news]
+    assert "12%" in result.content and "13%" in result.content
+    assert len(result.content) < 1700
+    calls.clear()
+    scoped = await web.WebSearchTool().run(web.WebSearchArgs(query=query + " site:cbr.ru"), ctx)
+    assert calls == ["Bing", primary]
+    assert "13%" not in scoped.content
+
+
+async def test_search_replaces_mirror_and_slow_site(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import asyncio
+
+    urls = [f"https://page{i}.org/" for i in range(4)]
+    query = "release date"
+
+    async def search(
+        client: httpx.AsyncClient,
+        provider: web.SearchProvider,
+        args: web.WebSearchArgs,
+        safety: WebSafetyPolicy,
+    ) -> web.ProviderResult:
+        return [(url, query) for url in urls], None, 0
+
+    async def read(url: str, query: str, safety: WebSafetyPolicy) -> web_pages.WebPage:
+        if url == urls[2]:
+            await asyncio.sleep(1)
+        return web_pages.WebPage(
+            requested_url=url,
+            url=url,
+            passages=["release date unknown" if url == urls[3] else "release date tomorrow"],
+        )
+
+    monkeypatch.setattr(web, "_PAGE_TIMEOUT", 0.01)
+    monkeypatch.setattr(web, "_search_provider", search)
+    monkeypatch.setattr(web, "read_page", read)
+    ctx = ToolContext(task=Task(text=query), workdir=tmp_path)
+    result = await web.WebSearchTool().run(web.WebSearchArgs(query=query), ctx)
+    assert [s["url"] for s in json.loads(result.content)["sources"]] == [urls[0], urls[3]]
+
+
+async def test_skill_and_parallel_calls_share_web_budget(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls: list[str] = []
+
+    async def search(
+        client: httpx.AsyncClient,
+        provider: web.SearchProvider,
+        args: web.WebSearchArgs,
+        safety: WebSafetyPolicy,
+    ) -> web.ProviderResult:
+        calls.append(args.query)
+        return [], None, 0
+
+    monkeypatch.setattr(web, "_search_provider", search)
+    llm = FakeLLMClient(
+        [
+            reply_tool_calls(
+                call("web_search", "a", query="second"), call("web_search", "b", query="third")
+            ),
+            reply_text("Недостаточно данных."),
+        ]
+    )
+    settings = Settings.load(None, workdir=tmp_path, memory_enabled=False, skills_dir=_SKILLS_DIR)
+    runtime = await build_runtime(settings, Plugins(llm=llm, session_store=InMemorySessionStore()))
+    async with runtime:
+        handle = await runtime.submit(Task(text="/skill web-research first"))
+        events = [event async for event in handle.events()]
+    assert isinstance(events[-1], RunFinished)
+    assert set(calls) == {"first", "second"}
+    assert not {"web_search", "web_read"} & {spec.name for spec in llm.requests[-1].tools}

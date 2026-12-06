@@ -96,6 +96,7 @@ class Agent:
         summarize: bool = True,
         summary_model: str | None = None,
         memory_store: MemoryStore | None = None,
+        web_call_limit: int | None = None,
         initial_tool_call: Callable[[Task], ToolCall | None] | None = None,
         response_filter: Callable[[str, set[str]], str] | None = None,
         injection_guard: bool = True,
@@ -119,6 +120,7 @@ class Agent:
         self._summary_model = summary_model
         self._memory_store = memory_store
         self._initial_tool_call = initial_tool_call
+        self._web_call_limit = web_call_limit
         self._response_filter = response_filter
         self._injection_guard = injection_guard
         self._private_tools = {"calendar": calendar_tools, "github": github_tools}
@@ -303,6 +305,8 @@ class Agent:
                     sandbox=self._sandbox,
                     memory_store=self._memory_store,
                 )
+                web_remaining = self._web_call_limit
+                web_names = {"web_search", "web_read"}
                 specs = available
                 overhead = raw_text_tokens(
                     json.dumps([s.model_dump() for s in specs], ensure_ascii=False)
@@ -527,6 +531,16 @@ class Agent:
                                     )
                                     refused[index] = ToolResult.error(reason)
                                     continue
+                                if web_remaining is not None and call.name in web_names:
+                                    if web_remaining == 0:
+                                        refused[index] = ToolResult.error(
+                                            "Лимит веб-поиска исчерпан. Ответь по прочитанным "
+                                            "источникам и укажи, чего не удалось проверить."
+                                        )
+                                        continue
+                                    web_remaining -= 1
+                                    if not web_remaining:
+                                        specs = [s for s in available if s.name not in web_names]
                                 tool = self._tools.get(call.name)
                                 risk = tool.risk if tool is not None else None
                                 private_write = private and risk == RiskLevel.DANGEROUS

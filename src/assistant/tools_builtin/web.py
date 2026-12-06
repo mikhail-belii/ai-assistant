@@ -24,9 +24,30 @@ SearchQuery = Annotated[str, StringConstraints(strip_whitespace=True, min_length
 SourceURL = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)]
 
 _CACHE_TTL_S = 60.0
-_INITIAL_SOURCES = 3
-_MIN_SOURCES = 2
-_PASSAGES_PER_SOURCE = 2
+_TARGET_SOURCES = 2
+_MAX_READS = 4
+_PAGE_TIMEOUT = 5.0
+_PROVIDER_TIMEOUT = 4.0
+# Ranking hints only. Match DNS label boundaries, never titles or URL paths.
+_INSTITUTIONS = (
+    "gov",
+    "gov.uk",
+    "gov.ru",
+    "government.ru",
+    "cbr.ru",
+    "rosstat.gov.ru",
+    "europa.eu",
+    "who.int",
+    "un.org",
+    "rfc-editor.org",
+    "ietf.org",
+    "w3.org",
+    "docs.python.org",
+    "learn.microsoft.com",
+    "docs.github.com",
+    "developer.mozilla.org",
+)
+_STOP = set("как когда где что это найти найди какой какие для или the and how what when".split())
 
 
 class _RecentResults[K, V]:
@@ -280,8 +301,11 @@ class WebSearchTool(Tool[WebSearchArgs]):
     name = "web_search"
     description = (
         "Найти публичную информацию и прочитать верхние источники за один вызов. "
-        "Используй passages из sources для ответа со ссылками. Если их достаточно, заверши. "
-        "web_read нужен для конкретных ссылок или недостающих деталей. "
+        "Сверь факт, дату и независимость по passages. Дай ссылки рядом с выводами. "
+        "Предпочитай первоисточник. Отметь единственный источник, расхождения или нехватку данных. "
+        "Совпадения слов и ссылки results не подтверждают факт. При достаточных данных заверши. "
+        "Если данных мало, уточни поиск один раз через site:домен или web_read. "
+        "weak_match означает слабую связь с запросом. Не обходи лимит через команды. "
         "Не передавай персональные и закрытые данные."
     )
     args_model = WebSearchArgs
@@ -302,7 +326,17 @@ class WebSearchTool(Tool[WebSearchArgs]):
     async def run(self, args: WebSearchArgs, ctx: ToolContext) -> ToolResult:
         if not self._safety.permits_query(args.query):
             return ToolResult.error(BLOCKED_QUERY)
-        sources, ranked, payload = await self.discover(args)
+        site = re.search(r"(?:^|\s)site:([\w.-]+)(?:/\S*)?(?:\s|$)", args.query, re.I)
+        domain = site[1].lower().rstrip(".") if site else None
+
+        def accepts(url: str) -> bool:
+            host = (urlsplit(url).hostname or "").rstrip(".")
+            return domain is None or host == domain or host.endswith("." + domain)
+
+        target = 1 if domain else _TARGET_SOURCES
+        sources, ranked, payload = await self.discover(
+            args, accepts=accepts, economical=args.read_sources, target=target
+        )
         read_sources = args.read_sources
         if read_sources and self._policies is not None:
             policy = self._policies.for_task(ctx.task)
@@ -315,7 +349,9 @@ class WebSearchTool(Tool[WebSearchArgs]):
                 )
         if read_sources:
             if ranked:
-                payload.update(await self._read_top(_prefer_distinct_hosts(ranked), args))
+                payload.update(
+                    await self._read_top(_prefer_distinct_hosts(ranked), args, accepts, target)
+                )
             else:
                 payload.update(sources=[], results=[], attempted_sources=0)
         else:
@@ -324,18 +360,37 @@ class WebSearchTool(Tool[WebSearchArgs]):
         return ToolResult(content=content, is_error=not sources)
 
     async def discover(
-        self, args: WebSearchArgs, *, accepts: Callable[[str], bool] | None = None
+        self,
+        args: WebSearchArgs,
+        *,
+        accepts: Callable[[str], bool] | None = None,
+        economical: bool = False,
+        target: int = _TARGET_SOURCES,
     ) -> tuple[list[SearchHit], list[SearchHit], dict[str, object]]:
         """Find and rank links without reading source pages."""
         if not self._safety.permits_query(args.query):
             return [], [], {"error": BLOCKED_QUERY}
         providers = self._providers or PROVIDERS
-        results = await self._search(args, providers)
+        terms = _terms(args.query)
+        if economical:
+            results = await self._search(args, providers[:1], fast=True)
+            promising = {
+                _publisher(url)
+                for url, title, *snippet in results[0][0]
+                if (accepts is None or accepts(url))
+                and _relevant(terms, " ".join([title, *snippet, url]))
+            }
+            if len(promising) >= target:
+                providers = providers[:1]
+            elif providers[1:]:
+                results.extend(await self._search(args, providers[1:], fast=True))
+        else:
+            results = await self._search(args, providers)
         if self._providers and not any(
             accepts is None or accepts(hit[0]) for hits, _, _ in results for hit in hits
         ):
             providers += PROVIDERS
-            results.extend(await self._search(args, PROVIDERS))
+            results.extend(await self._search(args, PROVIDERS, fast=economical))
         sources: dict[tuple[str, str, str], SearchHit] = {}
         scores: dict[tuple[str, str, str], float] = {}
         status = {
@@ -368,43 +423,61 @@ class WebSearchTool(Tool[WebSearchArgs]):
             "providers": status,
             "hidden_results": sum(hidden for _, _, hidden in results),
         }
+        if economical:
+            ranked_hits = sorted(
+                sources.values(),
+                key=lambda hit: (_priority(hit, terms), scores[_source_key(hit.url)]),
+                reverse=True,
+            )
+            return list(sources.values()), ranked_hits, payload
         terms = search_terms(args.query)
         ranked = sorted(
             sources, key=lambda key: scores[key] + _title_match(sources[key], terms), reverse=True
         )
         return list(sources.values()), [sources[key] for key in ranked], payload
 
-    async def _read_top(self, hits: list[SearchHit], args: WebSearchArgs) -> dict[str, object]:
-        candidates = hits[:_INITIAL_SOURCES]
-        pages = await asyncio.gather(
-            *(self._reader.read(hit.url, args.query, args.refresh) for hit in candidates)
-        )
-        opened: dict[tuple[str, str, str], WebPage] = {}
-        for page in pages:
-            if page.url and page.passages:
-                opened.setdefault(_source_key(page.url), page)
+    async def _read_top(
+        self,
+        hits: list[SearchHit],
+        args: WebSearchArgs,
+        accepts: Callable[[str], bool],
+        target: int,
+    ) -> dict[str, object]:
+        terms = _terms(args.query)
+        opened: dict[str, tuple[bool, WebPage, list[str]]] = {}
+        attempted = 0
 
-        remaining = hits[_INITIAL_SOURCES:]
-        attempted = len(candidates)
-        terms = search_terms(args.query)
+        async def read(hit: SearchHit) -> WebPage | None:
+            try:
+                async with asyncio.timeout(_PAGE_TIMEOUT):
+                    return await self._reader.read(hit.url, args.query, args.refresh)
+            except TimeoutError:
+                return None
 
-        def enough_sources() -> bool:
-            return len(opened) >= _MIN_SOURCES and (
-                not terms
-                or any(
-                    len(terms & search_terms(" ".join(page.passages[:_PASSAGES_PER_SOURCE])))
-                    >= min(2, len(terms))
-                    for page in opened.values()
-                )
-            )
+        max_reads = min(len(hits), _MAX_READS, 2 * target)
+        while attempted < max_reads:
+            batch = hits[attempted : min(attempted + target, max_reads)]
+            attempted += len(batch)
+            for page in await asyncio.gather(*(read(hit) for hit in batch)):
+                if not page or not page.url or not accepts(page.url) or not page.passages:
+                    continue
+                publisher = _publisher(page.url)
+                passages = _compact(page.passages, terms)
+                relevant = _relevant(terms, " ".join(passages))
+                if publisher in opened and (opened[publisher][0] or not relevant):
+                    continue
+                if any(_same_excerpt(passages, other) for _, _, other in opened.values()):
+                    continue
+                opened[publisher] = (relevant, page, passages)
+            if sum(ok for ok, _, _ in opened.values()) >= target:
+                break
 
-        if not enough_sources() and remaining:
-            fallback, *remaining = remaining
-            page = await self._reader.read(fallback.url, args.query, args.refresh)
-            attempted += 1
-            if page.url and page.passages:
-                opened.setdefault(_source_key(page.url), page)
-
+        selected = sorted(
+            opened.values(),
+            key=lambda item: (item[0], _institution(item[1].url or "")),
+            reverse=True,
+        )[:target]
+        matched = sum(ok for ok, _, _ in selected)
         return {
             "sources": [
                 page.model_dump(
@@ -412,17 +485,22 @@ class WebSearchTool(Tool[WebSearchArgs]):
                     exclude_none=True,
                     exclude_defaults=True,
                 )
-                | {"passages": page.passages[:_PASSAGES_PER_SOURCE]}
-                for page in opened.values()
+                | {"passages": passages}
+                | ({} if ok else {"weak_match": True})
+                for ok, page, passages in selected
+                if ok or not matched
             ],
-            "results": [hit.model_dump(exclude={"snippet"}) for hit in remaining[:_INITIAL_SOURCES]]
-            if not enough_sources()
+            "results": [
+                hit.model_dump(exclude={"snippet", "found_by"})
+                for hit in hits[attempted : attempted + 1]
+            ]
+            if matched < target
             else [],
             "attempted_sources": attempted,
         }
 
     async def _search(
-        self, args: WebSearchArgs, providers: tuple[SearchProvider, ...]
+        self, args: WebSearchArgs, providers: tuple[SearchProvider, ...], *, fast: bool = False
     ) -> list[ProviderResult]:
         keys = [(provider.name, args.query, args.limit) for provider in providers]
         results: dict[tuple[str, str, int], ProviderResult] = {}
@@ -435,17 +513,68 @@ class WebSearchTool(Tool[WebSearchArgs]):
         ]
         if missing:
             async with httpx.AsyncClient(follow_redirects=False) as client:
-                fetched = await asyncio.gather(
-                    *(
-                        _search_provider(client, provider, args, self._safety)
-                        for _, provider in missing
-                    )
-                )
+
+                async def fetch(provider: SearchProvider) -> ProviderResult:
+                    try:
+                        async with asyncio.timeout(_PROVIDER_TIMEOUT if fast else None):
+                            return await _search_provider(client, provider, args, self._safety)
+                    except TimeoutError:
+                        return [], "Истекло время ожидания", 0
+
+                fetched = await asyncio.gather(*(fetch(provider) for _, provider in missing))
             for (key, _), result in zip(missing, fetched, strict=True):
                 results[key] = result
                 if result[0]:
                     self._recent.put(key, result)
         return [results[key] for key in keys]
+
+
+def _terms(query: str) -> set[str]:
+    return search_terms(re.sub(r"site:\S+", "", query, flags=re.I)) - _STOP
+
+
+def _relevant(terms: set[str], text: str) -> bool:
+    return bool(terms) and len(terms & search_terms(text)) >= min(2, len(terms))
+
+
+def _institution(url: str) -> bool:
+    parts = urlsplit(url)
+    host = (parts.hostname or "").rstrip(".")
+    return parts.scheme == "https" and any(
+        host == domain or host.endswith("." + domain) for domain in _INSTITUTIONS
+    )
+
+
+def _publisher(url: str) -> str:
+    # Conservative grouping for common country-code suffixes; not proof of independence.
+    labels = (urlsplit(url).hostname or "").rstrip(".").split(".")
+    size = (
+        3
+        if len(labels) >= 3
+        and len(labels[-1]) == 2
+        and labels[-2] in {"co", "com", "gov", "org", "ac", "edu", "net"}
+        else 2
+    )
+    return ".".join(labels[-size:])
+
+
+def _priority(hit: SearchHit, terms: set[str]) -> tuple[bool, bool, int]:
+    overlap = len(terms & search_terms(f"{hit.title} {hit.snippet} {hit.url}"))
+    relevant = overlap >= min(2, len(terms)) and bool(terms)
+    return relevant, relevant and _institution(hit.url), overlap
+
+
+def _compact(passages: list[str], terms: set[str]) -> list[str]:
+    first, *rest = sorted(passages, key=lambda p: len(terms & search_terms(p)), reverse=True)
+    # Keep whole excerpts to preserve qualifications and negations.
+    for extra in rest:
+        if len(first) + len(extra) <= 750 and terms & search_terms(extra):
+            return [first, extra]
+    return [first]
+
+
+def _same_excerpt(left: list[str], right: list[str]) -> bool:
+    return " ".join(left).casefold().split() == " ".join(right).casefold().split()
 
 
 def _title_match(hit: SearchHit, terms: set[str]) -> float:
@@ -458,7 +587,7 @@ def _prefer_distinct_hosts(hits: list[SearchHit]) -> list[SearchHit]:
     first: list[SearchHit] = []
     repeated: list[SearchHit] = []
     for hit in hits:
-        host = _source_key(hit.url)[0]
+        host = _publisher(hit.url)
         if host in seen:
             repeated.append(hit)
         else:
