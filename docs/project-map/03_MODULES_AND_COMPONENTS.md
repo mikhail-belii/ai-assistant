@@ -106,7 +106,7 @@
 | Файл | Сущность | Ответственность |
 |---|---|---|
 | `cli.py` | `run_cli`, `console_loop`, `ConsoleRenderer`, `ConsolePrompter`, `ConsoleApprovalHandler`, `main`, `CliOptions`, `parse_cli_args`, `resolve_session` | консоль; флаги `-c/--continue -n/--new -r/--resume -l/--list`; сессии по проекту; при наличии Telegram-токена запускает и бота |
-| `commands.py` | `CommandHandler`, `ChatState`, `Prompter`, `ConfigSetting`, `CONFIG_SETTINGS` | команды `/help /models /model /default /add_provider /remove_provider /check /new /skill /logs /config /usage /show /sandbox /calendar`; `/config` пишет настройки в `.env` (через `env_file.write_env_values`) и применяет на лету (`sandbox_backend`, `sandbox_image`, `sandbox_network`, `log_level`) |
+| `commands.py` | `CommandHandler`, `ChatState`, `Prompter`, `ConfigSetting`, `CONFIG_SETTINGS` | команды `/help /models /model /default /add_provider /remove_provider /check /new /clear /chats /skill /logs /config /usage /show /sandbox /calendar`; `/new` создаёт новую сессию (старая остаётся), `/clear` очищает текущую, `/chats` перечисляет сессии каталога и переключает `ChatState.session_id`; `/config` пишет настройки в `.env` (через `env_file.write_env_values`) и применяет на лету (`sandbox_backend`, `sandbox_image`, `sandbox_network`, `log_level`) |
 | `display.py` | `OutputCategory`, `OutputFilter`, `parse_switch`, `DEFAULT_HIDDEN` | категории системных выводов; `prompt`/`memory`/`history`/`steps` скрыты по умолчанию (команда `/show`) |
 | `welcome.py` | `render_welcome`, `prompt_text`, `resolve_accent`, `paint`, `supports_color` | приветственный экран: ASCII-баннер, рамка с проектом/моделью/сессией; акцент из `ASSISTANT_UI_COLOR` (имя/HEX/0–255), ASCII-фолбэк |
 | `telegram.py` | `TelegramInterface`, `TelegramPrompter`, `send_text` | бот: обработка сообщений, inline-подтверждения (`approval:` callbacks) |
@@ -213,11 +213,12 @@ Phoenix (проект `ai-assistant`).
 |---|---|---|
 | `config.py` | `ObservabilityConfig` | флаги, endpoint, протокол, сэмплирование, ретенция из env |
 | `provider.py` | `Observability` | настройка `TracerProvider` / `MeterProvider`, `force_flush`, `shutdown` |
-| `sink.py` | `OtelEventSink` | события агента → спаны и метрики (`assistant.llm.tokens`, `assistant.tasks`, `assistant.errors`, `assistant.approvals`, `assistant.tools.calls`) |
+| `sink.py` | `OtelEventSink` | события агента → спаны и метрики (`assistant.llm.tokens`, `assistant.llm.cost`, `assistant.tasks`, `assistant.errors`, `assistant.approvals`, `assistant.tools.calls`) |
 | `metrics.py` | `record_event`, `record_usage` | накопительные счётчики с безопасными метками |
+| `cost.py` | `response_cost_usd`, `format_cost_usd` | стоимость из заголовка `x-litellm-response-cost` и её формат для интерфейса |
 | `logging.py`, `context.py` | `configure_logging`, `bind_task_context`, `gateway_metadata` | корреляция логов по `task_id` / `trace_id` / `span_id`; метаданные для LiteLLM |
 | `sampling.py`, `redaction.py` | адаптивная выборка, `mask_secrets` | конфиденциальность: тексты не попадают в телеметрию по умолчанию |
-| `usage.py` | `UsageStore` | локальный учёт токенов в `.assistant/usage.db` и команда `/usage` |
+| `usage.py` | `UsageStore` | локальный учёт токенов и стоимости в `.assistant/usage.db` и команда `/usage` |
 
 ## testing — заглушки для тестов
 

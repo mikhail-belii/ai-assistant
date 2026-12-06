@@ -36,6 +36,7 @@ from assistant.observability.context import (
     current_context,
     gateway_metadata,
 )
+from assistant.observability.cost import response_cost_usd
 from assistant.observability.redaction import mask_secrets
 
 logger = logging.getLogger(__name__)
@@ -191,7 +192,7 @@ class OpenAICompatibleClient:
         private = current_context().private
         with trace.use_span(span, end_on_exit=owns_span, record_exception=not private):
             try:
-                completion = await self._client.chat.completions.create(
+                raw_response = await self._client.chat.completions.with_raw_response.create(
                     model=settings.model,
                     messages=[to_openai_message(m) for m in messages],
                     tools=[to_openai_tool(t) for t in tools] if tools else omit,
@@ -199,7 +200,11 @@ class OpenAICompatibleClient:
                     max_tokens=_or_omit(settings.max_output_tokens),
                     extra_body=extra_body,
                 )
+                completion = raw_response.parse()
                 response = from_openai_completion(completion)
+                cost = response_cost_usd(raw_response.headers)
+                if cost:
+                    response.usage = response.usage.model_copy(update={"cost_usd": cost})
             except APIError as e:
                 span.set_status(Status(StatusCode.ERROR, type(e).__name__))
                 span.set_attribute("error.type", type(e).__name__)

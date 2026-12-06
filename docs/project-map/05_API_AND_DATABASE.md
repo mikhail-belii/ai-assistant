@@ -152,8 +152,10 @@ CREATE INDEX idx_messages_session ON messages(session_id, id);
 Рядом лежит `sessions_index.json` (`harness/session_index.py::SessionIndex`) —
 лёгкий индекс сессий по проектам: `id`, `workdir`, `title` (первое сообщение),
 `model` (выбранная модель), `created`, `updated`. Он не дублирует историю, а
-позволяет `--list`/`--resume`, продолжение последней сессии каталога и возврат к
-выбранной модели.
+позволяет `--list`/`--resume`, продолжение последней сессии каталога, возврат к
+выбранной модели и переключение командой `/chats`. Список чатов сортируется по
+`created` (номера стабильны), а `latest()` — по `updated`, поэтому после
+переключения и перезапуска открывается последний активный чат.
 
 ### 2. `models.db` — пользовательские профили моделей (SQLite)
 
@@ -207,6 +209,30 @@ CREATE TABLE registry_settings (
 
 Результаты приватных задач доступны в памяти для того же профиля модели
 до 15 минут. Общая история и трассировка пропускают эти задачи.
+
+### 7. `usage.db` — локальный учёт токенов и стоимости (SQLite)
+
+Реализация: `observability/usage.py::UsageStore`; отчёт — команда `/usage`.
+
+```sql
+CREATE TABLE usage_events (
+    task_id TEXT NOT NULL,
+    at TEXT NOT NULL,              -- ISO 8601 UTC
+    model TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    input_tokens INTEGER NOT NULL,
+    output_tokens INTEGER NOT NULL,
+    cached_tokens INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    interface TEXT NOT NULL,
+    purpose TEXT NOT NULL,         -- agent / summary / query / documents / embedding
+    cost_usd REAL NOT NULL DEFAULT 0  -- оценка из x-litellm-response-cost
+);
+```
+
+Старые БД без `cost_usd` мигрируются добавлением колонки со значением `0`;
+устаревшая `cost_source` удаляется. Записи старше
+`ASSISTANT_USAGE_RETENTION_DAYS` удаляются при записи.
 
 ## Локальная конфигурация
 

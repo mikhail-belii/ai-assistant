@@ -138,13 +138,13 @@ def test_llm_step_uses_unified_tag_style(capsys: CaptureFixture[str]) -> None:
             task_id="t1",
             step=2,
             model="deepseek",
-            usage=Usage(input_tokens=10249, output_tokens=162),
+            usage=Usage(input_tokens=10249, output_tokens=162, cost_usd=0.0021),
             content="",
             tool_calls=[],
         )
     )
 
-    assert "[шаг · 0 мс] 2: 10249→162 ток." in capsys.readouterr().out
+    assert "[шаг · 0 мс] 2: 10249→162 ток., $0.002100" in capsys.readouterr().out
 
 
 async def test_approval_request_is_framed_and_has_fallback(
@@ -178,14 +178,14 @@ def test_agent_answer_is_not_framed(capsys: CaptureFixture[str]) -> None:
             answer="Готово, проверил файл.",
             stop_reason="completed",
             steps=2,
-            usage=Usage(input_tokens=10, output_tokens=5),
+            usage=Usage(input_tokens=10, output_tokens=5, cost_usd=0.0003),
             new_messages=[],
         )
     )
 
     out = capsys.readouterr().out
     assert "Ассистент: Готово, проверил файл." in out
-    assert "[итог] шагов: 2, токенов: 15" in out
+    assert "[итог] шагов: 2, токенов: 15, $0.000300" in out
     assert "[/итог]" not in out
 
 

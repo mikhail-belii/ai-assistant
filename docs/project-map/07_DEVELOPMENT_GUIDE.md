@@ -36,8 +36,9 @@ uv run ruff format .   # форматирование
 ## Консольные команды ассистента
 
 `/help`, `/models`, `/model <имя>`, `/default <имя>`, `/add_provider`,
-`/remove_provider <имя>`, `/check [имя]`, `/new`, `/logs [уровень]`,
-`/skill web-research <запрос>`, `/sandbox [<образ>|check|suggest]`, `/exit`.
+`/remove_provider <имя>`, `/check [имя]`, `/new`, `/clear`, `/chats [номер|ID]`,
+`/logs [уровень]`, `/skill web-research <запрос>`,
+`/sandbox [<образ>|check|suggest]`, `/exit`.
 
 ## Конвенции и правила
 
@@ -85,6 +86,14 @@ uv run ruff format .   # форматирование
   Прямой адрес провайдера отклоняется.
 - Бюджет в USD задаётся виртуальным ключом LiteLLM (`POST /key/generate` с
   `max_budget`), затем ключ записывается в `LITELLM_API_KEY`.
+- Цены для оценки в `/usage` LiteLLM берёт из каталога
+  `model_prices_and_context_window.json`: он обновляется вместе с пакетом,
+  подтягивается с GitHub при старте шлюза и учитывает off-peak тарифы. Поэтому
+  цены облачных моделей в `litellm_config.yaml` не дублируются. Для локальных
+  моделей задавайте явные нули в `model_info`: их нет в каталоге, а без цены
+  LiteLLM не вернёт `x-litellm-response-cost`, и вызов будет учтён как нулевой.
+  Обновить каталог без перезапуска:
+  `curl -X POST http://localhost:4000/reload/model_cost_map -H "Authorization: Bearer $LITELLM_MASTER_KEY"`.
 
 ## Песочница (Docker)
 

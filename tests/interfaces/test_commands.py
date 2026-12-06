@@ -19,6 +19,7 @@ from assistant.core.models import (
 from assistant.core.runtime import AgentRuntime
 from assistant.harness import DockerSandbox, InMemorySessionStore
 from assistant.harness.sandbox_settings import load_image
+from assistant.harness.session_index import SessionIndex
 from assistant.interfaces import ChatState, CommandHandler
 from assistant.interfaces.display import OutputCategory
 from assistant.testing import call, reply_text, reply_tool_calls
@@ -288,6 +289,87 @@ async def test_check_and_new(tmp_path: Path, state: ChatState) -> None:
 
     assert "✓" in io.output
     assert await runtime.sessions.load("chat") == []
+
+
+async def test_new_starts_new_chat_and_keeps_old(tmp_path: Path, state: ChatState) -> None:
+    runtime, _ = await make(tmp_path)
+    data_dir = tmp_path / "data"
+    settings = Settings.load(None, workdir=tmp_path, data_dir=data_dir)
+    index = SessionIndex(data_dir / "sessions_index.json")
+    old = index.new_session(str(tmp_path), title="Старый чат")
+    state.session_id = old
+    await runtime.sessions.append(old, [Message.user("старое сообщение")])
+    commands = CommandHandler(runtime, settings=settings, session_index=index, workdir=tmp_path)
+    io = ScriptedPrompter()
+
+    await commands.handle("/new", state, io)
+
+    assert state.session_id != old
+    assert state.session_changed
+    assert state.model is None
+    assert [entry.id for entry in index.entries(str(tmp_path))] == [state.session_id, old]
+    assert [message.content for message in await runtime.sessions.load(old)] == ["старое сообщение"]
+
+    await commands.handle("/clear", state, io)
+
+    assert await runtime.sessions.load(state.session_id) == []
+    assert [message.content for message in await runtime.sessions.load(old)] == ["старое сообщение"]
+
+
+async def test_chats_lists_and_switches_session(tmp_path: Path, state: ChatState) -> None:
+    runtime, _ = await make(tmp_path)
+    data_dir = tmp_path / "data"
+    settings = Settings.load(None, workdir=tmp_path, data_dir=data_dir)
+    index = SessionIndex(data_dir / "sessions_index.json")
+    first = index.new_session(str(tmp_path), title="Первый чат")
+    second = index.new_session(str(tmp_path), title="Второй чат")
+    index.set_model(second, str(tmp_path), "local")
+    commands = CommandHandler(runtime, settings=settings, session_index=index, workdir=tmp_path)
+    io = ScriptedPrompter()
+
+    await commands.handle("/chats", state, io)
+
+    assert "Первый чат" in io.output
+    assert "Второй чат" in io.output
+    assert first in io.output and second in io.output
+
+    await commands.handle("/chats 1", state, io)
+
+    assert state.session_id == second
+    assert state.model == "local"
+    assert state.session_changed
+    assert "Открыт чат" in io.output
+
+    # Переключение не меняет порядок списка: номера остаются стабильными.
+    assert [entry.id for entry in index.entries(str(tmp_path))] == [second, first]
+
+    await commands.handle(f"/chats {first}", state, io)
+
+    assert state.session_id == first
+    assert state.model is None
+
+
+async def test_chats_reports_unknown_chat(tmp_path: Path, state: ChatState) -> None:
+    runtime, _ = await make(tmp_path)
+    data_dir = tmp_path / "data"
+    settings = Settings.load(None, workdir=tmp_path, data_dir=data_dir)
+    index = SessionIndex(data_dir / "sessions_index.json")
+    index.new_session(str(tmp_path), title="Единственный")
+    commands = CommandHandler(runtime, settings=settings, session_index=index, workdir=tmp_path)
+    io = ScriptedPrompter()
+
+    await commands.handle("/chats 99", state, io)
+
+    assert "не найден" in io.output
+
+
+async def test_chats_requires_session_catalog(tmp_path: Path, state: ChatState) -> None:
+    _, commands = await make(tmp_path)
+    io = ScriptedPrompter()
+
+    await commands.handle("/chats", state, io)
+
+    assert "недоступен" in io.output
 
 
 async def test_logs_show_current_level(tmp_path: Path, state: ChatState) -> None:

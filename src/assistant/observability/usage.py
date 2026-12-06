@@ -27,6 +27,7 @@ _COLUMNS = (
     "source",
     "interface",
     "purpose",
+    "cost_usd",
 )
 
 
@@ -42,6 +43,7 @@ class UsageEvent:
     source: str = "owner"
     interface: str = "cli"
     purpose: str = "agent"
+    cost_usd: float = 0.0
 
     @property
     def tokens(self) -> int:
@@ -55,6 +57,7 @@ class UsageTotals:
     input_tokens: int = 0
     output_tokens: int = 0
     cached_tokens: int = 0
+    cost_usd: float = 0.0
 
     @property
     def tokens(self) -> int:
@@ -88,18 +91,24 @@ class UsageStore:
                 cached_tokens INTEGER NOT NULL,
                 source TEXT NOT NULL,
                 interface TEXT NOT NULL,
-                purpose TEXT NOT NULL
+                purpose TEXT NOT NULL,
+                cost_usd REAL NOT NULL DEFAULT 0
             )
         """
 
     @staticmethod
     def _migrate_legacy_cost_columns(connection: sqlite3.Connection) -> None:
-        """Убирает устаревшие колонки стоимости, если БД создана старой версией."""
+        """Приводит старые БД к схеме со стоимостью запроса."""
         columns = {
             str(row[1]) for row in connection.execute("PRAGMA table_info(usage_events)").fetchall()
         }
-        if "cost_usd" in columns or "cost_source" in columns:
-            connection.executescript(_MIGRATION_SQL)
+        # В прототипе была колонка источника цены; теперь цена всегда от шлюза.
+        if "cost_source" in columns:
+            connection.execute("ALTER TABLE usage_events DROP COLUMN cost_source")
+        if "cost_usd" not in columns:
+            connection.execute(
+                "ALTER TABLE usage_events ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0"
+            )
 
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self._path, check_same_thread=False)
@@ -120,6 +129,7 @@ class UsageStore:
                     event.source,
                     event.interface,
                     event.purpose,
+                    event.cost_usd,
                 ),
             )
         now = time.monotonic()
@@ -132,7 +142,8 @@ class UsageStore:
             row = connection.execute(
                 """
                 SELECT COUNT(*), COALESCE(SUM(input_tokens), 0),
-                       COALESCE(SUM(output_tokens), 0), COALESCE(SUM(cached_tokens), 0)
+                       COALESCE(SUM(output_tokens), 0), COALESCE(SUM(cached_tokens), 0),
+                       COALESCE(SUM(cost_usd), 0)
                 FROM usage_events WHERE at >= ?
                 """,
                 (since.astimezone(UTC).isoformat(),),
@@ -144,7 +155,21 @@ class UsageStore:
             input_tokens=int(row[1]),
             output_tokens=int(row[2]),
             cached_tokens=int(row[3]),
+            cost_usd=float(row[4]),
         )
+
+    def cost_by_model_since(self, since: datetime) -> list[tuple[str, float]]:
+        """Стоимость по моделям за период; бесплатные модели не попадают в отчёт."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT model, COALESCE(SUM(cost_usd), 0) AS cost
+                FROM usage_events WHERE at >= ?
+                GROUP BY model ORDER BY cost DESC, model
+                """,
+                (since.astimezone(UTC).isoformat(),),
+            ).fetchall()
+        return [(str(model), float(cost)) for model, cost in rows if float(cost) > 0]
 
     def tokens_by_purpose_since(self, since: datetime) -> dict[str, int]:
         with self._connect() as connection:
@@ -180,30 +205,6 @@ class UsageStore:
     def path(self) -> Path:
         return self._path
 
-
-_MIGRATION_SQL = """
-    CREATE TABLE usage_events_new (
-        task_id TEXT NOT NULL,
-        at TEXT NOT NULL,
-        model TEXT NOT NULL,
-        provider TEXT NOT NULL,
-        input_tokens INTEGER NOT NULL,
-        output_tokens INTEGER NOT NULL,
-        cached_tokens INTEGER NOT NULL,
-        source TEXT NOT NULL,
-        interface TEXT NOT NULL,
-        purpose TEXT NOT NULL
-    );
-    INSERT INTO usage_events_new (
-        task_id, at, model, provider, input_tokens, output_tokens,
-        cached_tokens, source, interface, purpose
-    )
-    SELECT task_id, at, model, provider, input_tokens, output_tokens,
-           cached_tokens, source, interface, purpose
-    FROM usage_events;
-    DROP TABLE usage_events;
-    ALTER TABLE usage_events_new RENAME TO usage_events;
-"""
 
 _store: UsageStore | None = None
 

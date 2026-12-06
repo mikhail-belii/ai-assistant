@@ -1,7 +1,7 @@
 {
   "uid": "litellm-gateway",
   "title": "AI Assistant — шлюз LiteLLM",
-  "description": "Только метрики шлюза (litellm_*): запросы, провайдеры, токены, задержки и стоимость. Клиентские метрики assistant_* — в дашборде «AI Assistant — токены и задачи».",
+  "description": "Только метрики шлюза (litellm_*): запросы, провайдеры, токены, задержки и стоимость. Счётчики показаны накопительно с момента старта шлюза; задержки — p95 за окно. Клиентские метрики assistant_* — в дашборде «AI Assistant — токены и задачи».",
   "tags": ["assistant", "litellm", "gateway", "prometheus"],
   "timezone": "browser",
   "schemaVersion": 39,
@@ -20,8 +20,8 @@
     {
       "id": 1,
       "type": "timeseries",
-      "title": "Запросы к шлюзу по модели и маршруту",
-      "description": "Счётчик litellm_proxy_total_requests_metric_total. Показывает, сколько запросов реально прошло через шлюз, с разбивкой по алиасу и OpenAI-совместимому маршруту.",
+      "title": "Запросы к шлюзу по модели и маршруту (накопительно)",
+      "description": "Накопительный счётчик litellm_proxy_total_requests_metric_total с момента старта шлюза. Показывает, сколько запросов всего прошло через шлюз, с разбивкой по алиасу и OpenAI-совместимому маршруту. При перезапуске контейнера счётчик начинается заново.",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": {
@@ -35,7 +35,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (requested_model, route) (increase(litellm_proxy_total_requests_metric_total[$__rate_interval]))",
+          "expr": "sum by (requested_model, route) (litellm_proxy_total_requests_metric_total)",
           "legendFormat": "{{requested_model}} / {{route}}"
         }
       ]
@@ -43,8 +43,8 @@
     {
       "id": 2,
       "type": "timeseries",
-      "title": "Запросы по провайдерам",
-      "description": "Какие реальные провайдеры задействовал шлюз. Клиент видит только алиас, поэтому распределение по провайдерам известно только LiteLLM.",
+      "title": "Запросы по провайдерам (накопительно)",
+      "description": "Накопительное распределение запросов по реальным провайдерам с момента старта шлюза. Клиент видит только алиас, поэтому распределение по провайдерам известно только LiteLLM.",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": {
@@ -58,7 +58,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (api_provider) (increase(litellm_proxy_total_requests_metric_total[$__rate_interval]))",
+          "expr": "sum by (api_provider) (litellm_proxy_total_requests_metric_total)",
           "legendFormat": "{{api_provider}}"
         }
       ]
@@ -66,8 +66,8 @@
     {
       "id": 3,
       "type": "timeseries",
-      "title": "Токены шлюза по модели и типу",
-      "description": "Токены по данным LiteLLM: вход, выход и reasoning. Это авторитетный расход на стороне шлюза; локальные assistant_llm_tokens_total — клиентский учёт.",
+      "title": "Токены шлюза по модели и типу (накопительно)",
+      "description": "Накопительные токены по данным LiteLLM: вход, выход и reasoning с момента старта шлюза. Это авторитетный расход на стороне шлюза; локальные assistant_llm_tokens_total — клиентский учёт.",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": {
@@ -81,17 +81,17 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (requested_model) (increase(litellm_input_tokens_metric_total[$__rate_interval]))",
+          "expr": "sum by (requested_model) (litellm_input_tokens_metric_total)",
           "legendFormat": "input / {{requested_model}}"
         },
         {
           "refId": "B",
-          "expr": "sum by (requested_model) (increase(litellm_output_tokens_metric_total[$__rate_interval]))",
+          "expr": "sum by (requested_model) (litellm_output_tokens_metric_total)",
           "legendFormat": "output / {{requested_model}}"
         },
         {
           "refId": "C",
-          "expr": "sum by (requested_model) (increase(litellm_output_reasoning_tokens_metric_total[$__rate_interval]))",
+          "expr": "sum by (requested_model) (litellm_output_reasoning_tokens_metric_total)",
           "legendFormat": "reasoning / {{requested_model}}"
         }
       ]
@@ -99,8 +99,8 @@
     {
       "id": 4,
       "type": "timeseries",
-      "title": "Стоимость по модели (USD)",
-      "description": "litellm_spend_metric_total — расчёт LiteLLM по прайсу провайдера. Для локальных моделей может быть 0.",
+      "title": "Стоимость по модели (USD, накопительно)",
+      "description": "Накопительный litellm_spend_metric_total — расчёт LiteLLM по прайсу провайдера с момента старта шлюза. Для локальных моделей 0.",
       "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": {
@@ -114,7 +114,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (requested_model) (increase(litellm_spend_metric_total[$__rate_interval]))",
+          "expr": "sum by (requested_model) (litellm_spend_metric_total)",
           "legendFormat": "{{requested_model}}"
         }
       ]
@@ -168,8 +168,8 @@
     {
       "id": 7,
       "type": "timeseries",
-      "title": "Ошибки шлюза по модели и статусу",
-      "description": "Не-200 ответы LiteLLM. Если серия пуста — ошибок не было. Дополнительно можно смотреть litellm_proxy_failed_requests_metric_total, когда она появляется.",
+      "title": "Ошибки шлюза по модели и статусу (накопительно)",
+      "description": "Накопительные не-200 ответы LiteLLM с момента старта шлюза. Если серия пуста — ошибок не было. Дополнительно можно смотреть litellm_proxy_failed_requests_metric_total, когда она появляется.",
       "gridPos": { "h": 8, "w": 12, "x": 0, "y": 24 },
       "datasource": { "type": "prometheus", "uid": "prometheus" },
       "fieldConfig": {
@@ -183,7 +183,7 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "sum by (requested_model, status_code) (increase(litellm_proxy_total_requests_metric_total{status_code!=\"200\"}[$__rate_interval]))",
+          "expr": "sum by (requested_model, status_code) (litellm_proxy_total_requests_metric_total{status_code!=\"200\"})",
           "legendFormat": "{{requested_model}} / {{status_code}}"
         }
       ]

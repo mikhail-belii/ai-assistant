@@ -41,6 +41,8 @@ class Usage(BaseModel):
     input_tokens: int = 0
     output_tokens: int = 0
     cached_tokens: int = 0
+    # Оценка стоимости вызова в USD, которую вернул шлюз LiteLLM.
+    cost_usd: float = 0.0
 
     @property
     def total_tokens(self) -> int:
@@ -51,6 +53,7 @@ class Usage(BaseModel):
             input_tokens=self.input_tokens + other.input_tokens,
             output_tokens=self.output_tokens + other.output_tokens,
             cached_tokens=self.cached_tokens + other.cached_tokens,
+            cost_usd=self.cost_usd + other.cost_usd,
         )
 
 

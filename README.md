@@ -144,6 +144,19 @@ assistant -r <ID>         # продолжить сессию с указанн�
 продолжении последней сессии ассистент вернётся к той же модели. Если модель
 удалена, используется модель по умолчанию.
 
+Команда `/chats` показывает все сохранённые чаты этого каталога: ID, время
+последней активности, модель и название (первое сообщение). Список идёт в
+порядке создания (новые выше), поэтому номера не меняются при переключении.
+Переключиться на старый чат можно по номеру или ID: `/chats 2` или
+`/chats a1b2c3d4`. История загружается из `sessions.db`, поэтому разговор
+продолжается с того же места. Команда работает и в консоли, и в Telegram;
+переключение сохраняется в индексе, так что после перезапуска ассистент откроет
+выбранный чат. Консоль и Telegram используют одно состояние, поэтому
+переключение видно в обоих каналах.
+
+`/new` начинает новый чат, не удаляя прежний: старый остаётся в `/chats` со своей
+историей. Чтобы стереть историю текущего чата, используйте `/clear`.
+
 При включённом Telegram бот работает в той же сессии, что и консоль текущего
 запуска.
 
@@ -160,9 +173,11 @@ assistant -r <ID>         # продолжить сессию с указанн�
 | `/add_provider` | добавить модель: пошаговый мастер с проверкой, что модель отвечает и умеет вызывать инструменты |
 | `/remove_provider <имя>` | удалить добавленную модель |
 | `/check [имя]` | проверить модель |
-| `/new` | очистить историю чата |
+| `/new` | начать новый чат; предыдущий сохраняется и остаётся в `/chats` |
+| `/clear` | очистить историю текущего чата |
+| `/chats [номер\|ID]` | показать сохранённые чаты каталога и переключиться на выбранный |
 | `/logs [уровень]` | показать или изменить уровень логирования (`debug`, `info`, `warning`, `error`, `critical`) |
-| `/usage [today\|7d]` | локальный отчёт по токенам (без Phoenix) |
+| `/usage [today\|7d]` | локальный отчёт по токенам и оценке стоимости (без Phoenix) |
 | `/show [категория] [on\|off]` | показать или скрыть системные выводы; без аргументов — список категорий |
 | `/config [list\|get <имя>\|set <имя> <значение>]` | менять настройки из `.env` прямо в чате (например, включить Docker-песочницу) |
 | `/sandbox [local\|docker\|<образ>\|check\|suggest]` | переключить песочницу (`local`/`docker`), показать/сменить/проверить образ Docker |
@@ -645,7 +660,7 @@ max_output_tokens = 8192
 Проверить связку изнутри контейнера (в образе LiteLLM нет `curl`, зато есть Python):
 
 ```bash
-docker exec assistant-observability-litellm-1 /app/.venv/bin/python3 -c \
+docker exec ai-assistant-litellm-1 /app/.venv/bin/python3 -c \
   "import urllib.request; print(urllib.request.urlopen('http://host.docker.internal:11434/api/tags', timeout=8).read(200).decode())"
 ```
 
@@ -658,6 +673,17 @@ curl -H "Authorization: Bearer $LITELLM_API_KEY" http://localhost:4000/v1/models
 Если в старом профиле указан прямой адрес провайдера, он отклоняется при `resolve`, `check` и `/add_provider`. Такие профили из `.assistant/models.db` нужно удалить через `/remove_provider` и заново добавить как алиасы: адрес шлюза подставится из `ASSISTANT_GATEWAY_BASE_URL`. Ключ `LITELLM_API_KEY` читается и из окружения, и из `.env`: профили эмбеддингов используют тот же ключ, что и чат, и без него память не создаётся.
 
 Каждый запрос к шлюзу несёт метаданные `task_id`, `session_id`, `source`, `interface`, `call_purpose` — по ним вызов в логах LiteLLM связывается с задачей ассистента.
+
+Провайдеры с OpenAI-совместимым API возвращают только количество токенов: денег в `usage` нет, стоимость добавляют лишь отдельные агрегаторы. Цену считает LiteLLM по своему каталогу `model_prices_and_context_window.json` и присылает заголовком `x-litellm-response-cost`; клиент сохраняет её вместе с токенами. В CLI стоимость добавляется к строке шага и итога, когда она больше нуля.
+
+Каталог уже содержит облачные модели, включая пиковые и off-peak тарифы DeepSeek, обновляется вместе с пакетом и подтягивается с GitHub при старте шлюза — поэтому в `litellm_config.yaml` цены облачных моделей не дублируются. Локальным `qwen3:14b`, `bge-m3` и `nomic-embed-text` заданы явные нули: Ollama-моделей в каталоге нет, а без цены LiteLLM не отдаёт заголовок и `/usage` считает такой вызов нулевым. Обновить цены без перезапуска:
+
+```bash
+curl -X POST http://localhost:4000/reload/model_cost_map \
+  -H "Authorization: Bearer $LITELLM_MASTER_KEY"
+```
+
+`/usage today` показывает итог в USD и разбивку по моделям.
 
 Шлюз публикует метрики на `/metrics` (callback `prometheus`) и отправляет
 OTel-спаны в общий Collector (callback `otel`). `prometheus.yml` скрапит его
@@ -676,7 +702,7 @@ curl -X POST http://localhost:4000/key/generate \
   -d '{"key_alias":"assistant","max_budget":5,"budget_duration":"30d"}'
 ```
 
-Полученный ключ нужно записать в `LITELLM_API_KEY`. Локальный `/usage` и лимиты задачи (`max_steps`, `max_total_tokens`) остаются вторичным контролем; авторитетом по расходу служит шлюз.
+Полученный ключ нужно записать в `LITELLM_API_KEY`. Локальный `/usage` и лимиты задачи (`max_steps`, `max_total_tokens`) остаются вторичным контролем; авторитетом по расходу и бюджетам служит шлюз. Оценка в `/usage` приходит из того же шлюза, поэтому не заменяет его журнал расходов.
 
 ### Переменные окружения
 
@@ -746,22 +772,24 @@ curl -X POST http://localhost:4000/key/generate \
 
 Текст промптов, system prompt, ответов и результатов инструментов можно включить только явной настройкой `ASSISTANT_TRACE_CAPTURE_CONTENT=true`; значения обрезаются до `ASSISTANT_TRACE_CAPTURE_CHARS`. Ключи из `.env`, `models.db` и заголовки `Authorization` маскируются в любом режиме.
 
-Бэкенды наблюдаемости запускаются в Docker Compose: Phoenix, OTel Collector, Prometheus и Grafana. Порты и порядок запуска — в разделе [«Учёт токенов: где и как посмотреть»](#учёт-токенов-где-и-как-посмотреть) ниже.
+Бэкенды наблюдаемости запускаются в Docker Compose: Phoenix, OTel Collector, Prometheus и Grafana. Порты и порядок запуска — в разделе [«Учёт токенов и метрик: клиент и шлюз»](#учёт-токенов-и-метрик-клиент-и-шлюз) ниже.
 
 ### Учёт токенов и метрик: клиент и шлюз
 
 Метрики разделены по источнику:
 
 - **Клиент** (`assistant_*`) — поведение агента: задачи, ошибки, инструменты,
-  подтверждения и токены по назначению (`agent` / `summary` / `embedding`).
+  подтверждения, токены по назначению (`agent` / `summary` / `query` /
+  `documents`) и оценка стоимости (`assistant_llm_cost_total`, USD) из ответа
+  шлюза.
 - **Шлюз** (`litellm_*`) — авторитетный расход и состояние провайдеров: запросы,
-  токены, задержки, стоимость и бюджеты. Клиент знает только алиас, поэтому
-  распределение по реальным провайдерам видно только здесь.
+  токены, задержки, стоимость и бюджеты. Клиент видит алиас и стоимость,
+  которую посчитал шлюз, но распределение по реальным провайдерам — только здесь.
 
 | Где смотреть | Что нужно | Что даёт |
 | --- | --- | --- |
-| `/usage [today\|7d]` в CLI или Telegram | ничего, работает всегда | локальный вторичный учёт токенов по `agent`/`summary`/`embedding` |
-| `.assistant/usage.db` | любой SQLite-клиент | отдельные записи с `task_id`, моделью, источником, интерфейсом |
+| `/usage [today\|7d]` в CLI или Telegram | ничего, работает всегда | локальный вторичный учёт токенов и оценка стоимости по `agent`/`summary`/`embedding` |
+| `.assistant/usage.db` | любой SQLite-клиент | отдельные записи с `task_id`, моделью, источником, интерфейсом и `cost_usd` |
 | Логи и `.assistant/traces/<task_id>.jsonl` | `ASSISTANT_LOG_FORMAT=json`, `ASSISTANT_LOG_FILE` | события задачи по порядку, `trace_id`, токены, ошибки и решения по подтверждениям |
 | Grafana → **AI Assistant — токены и задачи** | `docker compose up -d` | клиентские `assistant_*`: токены, задачи, ошибки, инструменты, подтверждения |
 | Grafana → **AI Assistant — шлюз LiteLLM** | `docker compose up -d` | `litellm_*`: запросы, провайдеры, токены, задержки, стоимость, ошибки |
@@ -773,8 +801,183 @@ curl -X POST http://localhost:4000/key/generate \
 накопленное значение за каждый опрос и завышал бы итог. Для приростов в
 долгоживущем процессе используйте `increase(assistant_llm_tokens_total[5m])` или
 `rate(...)`; в коротком CLI-запуске они могут давать `0`, если счётчик был
-экспортирован только при выходе. Метрики шлюза — обычные счётчики и гистограммы
-LiteLLM; дашборд шлюза использует `increase()` и `histogram_quantile()`.
+экспортирован только при выходе. Метрики шлюза — счётчики и гистограммы
+LiteLLM. Дашборд шлюза показывает счётчики накопительно, без `increase()`:
+значение растёт с момента старта контейнера и сбрасывается при его перезапуске.
+Задержки остаются p95 за окно `$__rate_interval` — квантиль нельзя накопить, а
+`litellm_in_flight_requests` и состояние деплойментов — текущие gauge-значения.
+
+#### Метрики клиента (`assistant_*`)
+
+OTel-имена пишутся через точки (`assistant.llm.tokens`). В Prometheus точки
+заменяются на подчёркивания, а к счётчикам добавляется `_total`, поэтому в
+запросах и на дашбордах имена выглядят так: `assistant_llm_tokens_total`. Метки
+преобразуются так же: `assistant.task.source` → `assistant_task_source`.
+
+| Метрика в Prometheus | Тип | Метки | Что означает |
+| --- | --- | --- | --- |
+| `assistant_tasks_queued_total` | счётчик | `assistant_task_source`, `assistant_interface` | задачи, поставленные в очередь |
+| `assistant_tasks_total` | счётчик | `stop_reason`, `assistant_task_source` | завершённые задачи: `completed`, `max_steps`, `token_budget`, `cancelled`, `failed` |
+| `assistant_llm_tokens_total` | счётчик | `llm_model_name`, `llm_provider`, `assistant_call_purpose`, `token_type` | токены; `token_type` = `input` / `output` / `cached`, назначение = `agent` / `summary` / `query` / `documents` |
+| `assistant_llm_cost_total` | счётчик, USD | `llm_model_name`, `llm_provider`, `assistant_call_purpose` | оценка стоимости из заголовка шлюза; серия появляется только после первого вызова с ненулевой ценой |
+| `assistant_errors_total` | счётчик | `error_type` | ошибки компонентов; сейчас основной источник — `RunFailed` |
+| `assistant_approvals_total` | счётчик | `approved`, `assistant_approval_decided_by` | решения по подтверждениям; `decided_by` = `policy` или `handler` |
+| `assistant_tools_calls_total` | счётчик | `assistant_tool_name`, `assistant_tool_status` | завершённые вызовы инструментов, `success` / `error` |
+
+Это кумулятивные счётчики: значение растёт от старта процесса и сбрасывается при
+перезапуске. В коротком CLI-запуске процесс может экспортировать метрику один раз
+при выходе, поэтому `rate()`/`increase()` дают `0`, а абсолютное значение — нет.
+
+#### Метрики шлюза (`litellm_*`)
+
+Их считает сам LiteLLM и отдаёт на `/metrics`. В Grafana они попадают через
+отдельный Prometheus job `litellm`, поэтому не смешиваются с `assistant_*`.
+
+| Метрика | Тип | Метки | Что означает |
+| --- | --- | --- | --- |
+| `litellm_proxy_total_requests_metric_total` | счётчик | `requested_model`, `route`, `api_provider`, `status_code` | запросы через шлюз; `requested_model` — алиас, который запросил клиент, `api_provider` — реальный провайдер |
+| `litellm_input_tokens_metric_total` | счётчик | `requested_model` | входные токены |
+| `litellm_output_tokens_metric_total` | счётчик | `requested_model` | выходные токены |
+| `litellm_output_reasoning_tokens_metric_total` | счётчик | `requested_model` | reasoning-токены |
+| `litellm_spend_metric_total` | счётчик, USD | `requested_model` | стоимость, посчитанная шлюзом по каталогу цен |
+| `litellm_llm_api_latency_metric_bucket` | гистограмма | `le`, `requested_model` | время вызова провайдера без накладных расходов прокси |
+| `litellm_request_total_latency_metric_bucket` | гистограмма | `le`, `requested_model` | полное время запроса от входа в прокси до ответа |
+| `litellm_in_flight_requests` | gauge | — | запросы, выполняющиеся прямо сейчас |
+| `litellm_deployment_state` | gauge | `litellm_model_name` | `0` — деплоймент доступен, ненулевое значение — cooldown/деградация |
+| `litellm_proxy_failed_requests_metric_total` | счётчик | зависит от версии | неуспешные запросы; появляется не во всех версиях LiteLLM |
+
+Точный набор меток может отличаться между версиями LiteLLM: ориентируйтесь на
+`/metrics` запущенного контейнера. Счётчики шлюза сбрасываются при перезапуске
+контейнера `litellm`.
+
+Путь метрик: клиент → OTLP/HTTP `:4318` → OTel Collector (`:8889`) → Prometheus
+job `assistant`; шлюз → `/metrics` → Prometheus job `litellm`. Prometheus
+опрашивает оба источника каждые 15 секунд. Grafana строит графики по этим
+запросам, Phoenix метрики не показывает.
+
+#### Что показывает Grafana
+
+Grafana читает только метрики Prometheus, спанов там нет. Оба дашборда
+провижинятся из `grafana/dashboards/`.
+
+**«AI Assistant — токены и задачи»** (клиентские `assistant_*`, job `assistant`):
+
+- токены по модели и типу;
+- токены по назначению (`agent` / `summary` / `query` / `documents`);
+- завершённые задачи по причине остановки;
+- ошибки выполнения;
+- решения по подтверждениям;
+- очередь задач по источнику и интерфейсу;
+- вызовы инструментов по названию и результату.
+
+Все панели — накопительные счётчики; в легенде показывается **Last**, а не Sum.
+Метрика `assistant_llm_cost_total` собирается, но отдельной панели в этом
+дашборде пока нет: стоимость смотрите в `/usage` или добавьте панель по этой
+метрике.
+
+**«AI Assistant — шлюз LiteLLM»** (`litellm_*`, job `litellm`):
+
+- запросы по модели и маршруту — накопительно;
+- запросы по провайдерам — накопительно;
+- токены по модели и типу — накопительно;
+- стоимость по модели — накопительно;
+- задержка вызова провайдера — p95 за окно;
+- полная задержка запроса — p95 за окно;
+- ошибки по модели и статусу — накопительно;
+- запросы в полёте и состояние деплойментов — текущие значения.
+
+#### Что показывает Phoenix
+
+Phoenix читает только трассы (спаны), метрик Prometheus в нём нет. Клиентские
+спаны идут в проект `ai-assistant`, спаны шлюза — в `litellm-gateway`; это разные
+проекты, переключаются в левом верхнем углу Phoenix.
+
+**Как включить.** В `.env`:
+
+```dotenv
+ASSISTANT_TRACING_ENABLED=true
+ASSISTANT_TRACE_ENDPOINT=http://localhost:4318   # OTel Collector из compose
+PHOENIX_PROJECT_NAME=ai-assistant
+ASSISTANT_TRACING_SAMPLE_RATE=1.0
+```
+
+`ASSISTANT_TRACE_ENDPOINT` можно направить сразу в Phoenix
+(`http://localhost:6006`) или в Collector (`http://localhost:4318`). При сэмплинге
+меньше `1.0` задачи владельца всё равно сохраняются, если
+`ASSISTANT_ALWAYS_TRACE_OWNER=true`. UI Phoenix — `http://localhost:6006`.
+
+В Phoenix откройте нужный проект, затем **Traces**. Одна строка в списке — одна
+трасса, то есть одна задача. Внутри — дерево спанов: выберите спан, чтобы увидеть
+его длительность, атрибуты (модель, токены, стоимость, ошибки) и события.
+`llm.generate` — это один запрос к модели, а не вся задача; вся задача — это
+`assistant.task`. Трассу можно найти фильтром по `assistant.task.id` из логов или
+`/chats`.
+
+**Дерево спанов клиента.** Один спан — одна операция с началом, концом,
+атрибутами и событиями. Трасса — дерево таких операций:
+
+```text
+assistant.task
+├─ assistant.queue
+└─ assistant.run
+   ├─ assistant.context.build
+   │  └─ assistant.memory.recall
+   │     └─ assistant.embedding (purpose=query)
+   ├─ assistant.step
+   │  ├─ assistant.context.prepare
+   │  │  └─ llm.generate (purpose=summary)
+   │  ├─ llm.generate (purpose=agent)
+   │  ├─ assistant.approval
+   │  └─ assistant.tool.<имя>
+   └─ … следующие шаги
+```
+
+| Спан | Родитель | Ключевые атрибуты | Что видно в Phoenix |
+| --- | --- | --- | --- |
+| `assistant.task` | корень | `assistant.task.id`, `assistant.session.id`, `assistant.task.source`, `assistant.interface`; в конце — `assistant.run.stop_reason`, `assistant.run.steps`, `assistant.run.usage.*` | одна задача и её итог; при падении — статус ERROR |
+| `assistant.queue` | `assistant.task` | `assistant.queue.position` | позиция в очереди, нулевая длительность |
+| `assistant.run` | `assistant.task` | `assistant.task.id`, `assistant.session.id` | один прогон агента и его дочерние операции |
+| `assistant.context.build` | `assistant.run` | — | сборка system prompt и контекста памяти |
+| `assistant.context.prepare` | `assistant.step` | `assistant.context.tokens_before/after`, `dropped_messages`, `compacted_results`, `method` | подготовка контекста и компакция |
+| `assistant.step` | `assistant.run` | `assistant.step` | номер шага цикла |
+| `llm.generate` | `assistant.step` или `assistant.context.prepare` | `gen_ai.request.model`, `llm.model_name`, `llm.provider`, `assistant.call_purpose`, `assistant.model.profile`, `llm.token_count.*`, `llm.cost.usd`, `assistant.llm.duration_ms` | один вызов модели; ошибка — `error.type` и статус ERROR |
+| `assistant.approval` | `assistant.step` | `assistant.tool.name`, `assistant.tool.risk`, `assistant.approval.approved`, `assistant.approval.decided_by` | решение политики или обработчика |
+| `assistant.tool.<имя>` | `assistant.step` | `assistant.tool.name`, `assistant.tool.duration_ms`, `assistant.tool.is_error`, `assistant.tool.refused` | выполнение инструмента; ошибка — статус ERROR |
+| `assistant.memory.recall` | `assistant.context.build` | `assistant.memory.limit`, `assistant.memory.recall_threshold`, `assistant.memory.items`, `assistant.memory.top_score` | поиск воспоминаний и качество совпадений |
+| `assistant.memory.reindex` | операция памяти | — | переиндексация при смене embedding-модели |
+| `assistant.embedding` | `assistant.memory.recall` или операция записи | `gen_ai.request.model`, `llm.provider`, `assistant.embedding.purpose` (`query` / `documents`), `llm.token_count.*`, `llm.cost.usd` | вызов embedding-модели |
+
+Итоговые `assistant.run.*` пишутся на корневой `assistant.task` и дублируются в
+событии `assistant.run_finished`; отдельного набора атрибутов у спана
+`assistant.run` нет.
+
+Токены пишутся сразу в двух форматах: GenAI (`gen_ai.usage.input_tokens` /
+`output_tokens`) и OpenInference (`llm.token_count.prompt` / `completion` /
+`total`). Это сделано специально: Phoenix показывает OpenInference-поля в
+LLM-представлении, а другие бэкенды читают GenAI-атрибуты. Стоимость лежит в
+`llm.cost.usd`; в Phoenix она видна в атрибутах спана.
+
+**События.** На спан задачи добавляются события `assistant.<тип>`:
+`assistant.task_queued`, `assistant.run_started`, `assistant.llm_responded`,
+`assistant.context_compacted`, `assistant.tool_call_started`,
+`assistant.approval_requested`, `assistant.approval_resolved`,
+`assistant.tool_call_finished`, `assistant.run_finished`, `assistant.run_failed`,
+`assistant.task_paused`, `assistant.task_resumed`. В Phoenix они видны на вкладке
+**Events** и показывают порядок шагов, токены, длительности, решения по
+подтверждениям и причину остановки.
+
+**Спаны шлюза.** LiteLLM отправляет свои спаны в проект `litellm-gateway`
+(`service.name=litellm-proxy`): авторизация, работа роутера, вызов провайдера,
+usage и cost. Тексты prompt/response туда не попадают:
+`callback_settings.otel.message_logging: false`. Метаданные запроса (`task_id`,
+`session_id`, `source`, `interface`, `call_purpose`) позволяют связать спан
+шлюза с задачей ассистента.
+
+**Приватность.** По умолчанию в спаны не пишутся тексты промптов, ответов и
+результатов инструментов. Включить их можно только
+`ASSISTANT_TRACE_CAPTURE_CONTENT=true` (обрезаются до
+`ASSISTANT_TRACE_CAPTURE_CHARS`). Приватные задачи календаря не добавляют
+события в спаны и не записывают содержимое.
 
 ## Песочница
 
@@ -953,7 +1156,7 @@ models.toml            профили моделей
 | `<data>/chroma_memory/` | векторы, тексты и метаданные памяти (ChromaDB) |
 | `<data>/traces/<id задачи>.jsonl` | порядок событий, токены, вызовы, решения по подтверждениям; промпты и результаты инструментов по умолчанию пусты |
 | `<data>/logs/assistant.log` | структурированные логи, если задан `ASSISTANT_LOG_FILE` |
-| `<data>/usage.db` | локальный офлайн-учёт токенов для `/usage` |
+| `<data>/usage.db` | локальный офлайн-учёт токенов и стоимости для `/usage` |
 | Docker volume `phoenix_data` | база Phoenix со спанами; хранилище бэкенда, не исходный код |
 | Docker volume `prometheus_data` | метрики Prometheus (история для дашборда) |
 | Docker volume `grafana_data` | дашборды и настройки Grafana |

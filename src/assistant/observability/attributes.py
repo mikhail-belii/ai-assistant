@@ -64,6 +64,7 @@ def usage_attributes(usage: Usage) -> dict[str, AttributeValue]:
         "llm.token_count.completion": usage.output_tokens,
         "llm.token_count.total": usage.total_tokens,
         "llm.token_count.prompt_details.cache_read": usage.cached_tokens,
+        "llm.cost.usd": usage.cost_usd,
     }
 
 
