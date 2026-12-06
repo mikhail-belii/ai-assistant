@@ -1,7 +1,10 @@
+import asyncio
 import json
 from collections.abc import Callable
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -13,7 +16,7 @@ from assistant.config import Settings
 from assistant.core.contracts import RunFinished, Task, ToolContext
 from assistant.harness import Policy, PolicySet
 from assistant.testing import FakeLLMClient, call, reply_text, reply_tool_calls
-from assistant.tools_builtin import marketplace, web
+from assistant.tools_builtin import marketplace, marketplace_reviews, web
 from assistant.tools_builtin.marketplace import MarketplaceSearchArgs, MarketplaceSearchTool
 from assistant.tools_builtin.marketplace_pages import (
     article_url,
@@ -141,6 +144,7 @@ async def test_marketplace_search_uses_three_sites_from_agent(
             "@type": "Product",
             "name": TITLE,
             "url": url,
+            "gtin13": "4006381333931",
             "offers": {"price": amount, "priceCurrency": "RUB"},
             "aggregateRating": ratings,
         }
@@ -181,6 +185,154 @@ async def test_marketplace_search_uses_three_sites_from_agent(
     assert cards[1]["reviews"] == 85 and cards[1]["reviews_source"] == "page"
     assert cards[2]["price"]["kind"] == "search_result"
     assert cards[2]["reviews"] == 170 and cards[2]["reviews_source"] == "search_result"
+    assert payload["comparable_offers"] == [
+        {"matched_by": "gtin", "currency": "RUB", "urls": [MARKET, WB], "region": None}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("status", "reason", "retry_after", "pause"),
+    [
+        (403, "blocked", None, 300),
+        (429, "rate_limited", "135", 135),
+        (429, "rate_limited", "Sun, 06 Dec 2026 10:02:15 GMT", 135),
+        (429, "rate_limited", "bad", 60),
+    ],
+)
+async def test_marketplace_keeps_index_and_stops_reading_blocked_store(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    status: int,
+    reason: str,
+    retry_after: str | None,
+    pause: int,
+) -> None:
+    second = WB.replace("12345", "45678")
+    loaded: list[str] = []
+    now = 100.0
+    monkeypatch.setattr(marketplace, "monotonic", lambda: now)
+
+    def fixed_date(_tz: object) -> datetime:
+        return datetime(2026, 12, 6, 10, tzinfo=UTC)
+
+    monkeypatch.setattr(marketplace, "datetime", SimpleNamespace(now=fixed_date))
+
+    async def discover(
+        *args: object, **kwargs: object
+    ) -> tuple[list[web.SearchHit], list[web.SearchHit], dict[str, object]]:
+        hits = [
+            web.SearchHit(url=url, title=TITLE, snippet="Цена 49 000 ₽.", found_by=["Brave"])
+            for url in (WB, second)
+        ]
+        return hits, hits, {}
+
+    async def fetch(url: str, *args: object, **kwargs: object) -> WebDocument:
+        loaded.append(url)
+        await asyncio.sleep(0)
+        raise PageError("Площадка ограничила чтение", status_code=status, retry_after=retry_after)
+
+    monkeypatch.setattr(web.WebSearchTool, "discover", discover)
+    monkeypatch.setattr(marketplace, "fetch_document", fetch)
+    tool = MarketplaceSearchTool(web.WebSearchTool(), DEFAULT_WEB_SAFETY)
+    args = MarketplaceSearchArgs(query=TITLE, marketplaces=["wildberries"])
+    context = ToolContext(task=Task(text="Найди товары"), workdir=tmp_path)
+    result, concurrent = await asyncio.gather(tool.run(args, context), tool.run(args, context))
+    assert not result.is_error and loaded == [WB]
+    payload = marketplace.MarketplaceResults.model_validate_json(result.content)
+    concurrent_payload = marketplace.MarketplaceResults.model_validate_json(concurrent.content)
+    assert [card.url for card in payload.cards] == [WB, second]
+    assert payload.comparable_offers == []
+    assert all(card.card_status == reason and card.found_by == ["Brave"] for card in payload.cards)
+    assert all(
+        card.marketplace_badge is None and card.seller_rating is None for card in payload.cards
+    )
+    assert len(payload.open_in_store) == 1
+    assert payload.open_in_store[0].url == WB and payload.open_in_store[0].restriction == reason
+    assert payload.open_in_store[0].retry_after_seconds == pause
+    assert concurrent_payload.open_in_store == payload.open_in_store
+    now += pause - 1
+    next_result = await tool.run(args, context)
+    next_payload = marketplace.MarketplaceResults.model_validate_json(next_result.content)
+    assert loaded == [WB] and next_payload.open_in_store[0].retry_after_seconds == 1
+    now += 1
+    await tool.run(args, context)
+    assert loaded == [WB, WB]
+
+
+async def test_comparison_respects_region_variant_and_offer_terms(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_search_fixture(monkeypatch)
+
+    async def fetch(url: str, *args: object, **kwargs: object) -> WebDocument:
+        offer = {
+            "price": 10_000 if url == MARKET else 55_000,
+            "priceCurrency": "RUB",
+            "eligibleRegion": "Томск" if url != OZON else "Москва",
+        }
+        if url == MARKET:
+            offer["validForMemberTier"] = "premium"
+        return WebDocument(
+            url,
+            _json_ld(
+                {
+                    "@type": "Product",
+                    "name": TITLE,
+                    "url": url,
+                    "brand": {"name": "Google"},
+                    "mpn": "PX9-128" if url != MARKET else "PX9-256",
+                    "aggregateRating": {"reviewCount": 0},
+                    "offers": offer,
+                }
+            ),
+            "text/html",
+        )
+
+    monkeypatch.setattr(marketplace, "fetch_document", fetch)
+    tool = MarketplaceSearchTool(web.WebSearchTool(), DEFAULT_WEB_SAFETY)
+    result = await tool.run(
+        MarketplaceSearchArgs(query=TITLE, region="Томск"),
+        ToolContext(task=Task(text="Сравни цены в Томске"), workdir=tmp_path),
+    )
+    payload = marketplace.MarketplaceResults.model_validate_json(result.content)
+    cards = {card.url: card for card in payload.cards}
+    assert payload.requested_region == "Томск" and payload.comparable_offers == []
+    assert cards[WB].price_region == "Томск" and cards[OZON].price_region == "Москва"
+    assert cards[MARKET].conditional_price and cards[MARKET].mpn == "PX9-256"
+
+
+async def test_ozon_review_fallback_uses_public_id_and_labels_mpstats(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_search_fixture(monkeypatch)
+
+    async def fetch(*args: object, **kwargs: object) -> WebDocument:
+        raise PageError("Площадка ограничила чтение", status_code=403)
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == "https://mpstats.io/api/analytics/v1/oz/items/54321/comments"
+        assert request.headers["X-Mpstats-TOKEN"] == "fixture"
+        return httpx.Response(200, json=[{"text": "Получил подделку."}])
+
+    client = httpx.AsyncClient
+
+    def with_transport(**kwargs: Any) -> httpx.AsyncClient:
+        return client(transport=httpx.MockTransport(handle), **kwargs)
+
+    monkeypatch.setattr(marketplace, "fetch_document", fetch)
+    monkeypatch.setattr(marketplace_reviews.httpx, "AsyncClient", with_transport)
+    tool = MarketplaceSearchTool(
+        web.WebSearchTool(), DEFAULT_WEB_SAFETY, mpstats_token=SecretStr("fixture")
+    )
+    result = await tool.run(
+        MarketplaceSearchArgs(query=TITLE, marketplaces=["ozon"]),
+        ToolContext(task=Task(text="Найди товары"), workdir=tmp_path),
+    )
+    payload = marketplace.MarketplaceResults.model_validate_json(result.content)
+    card = payload.cards[0]
+    assert card.card_status == "blocked" and card.review_provider == "mpstats"
+    assert card.authenticity_reviews is not None and card.authenticity_reviews.complaints == 1
+    assert card.reviews_source == "search_result" and card.marketplace_badge is None
 
 
 async def test_marketplace_obeys_source_and_read_policy(
@@ -200,6 +352,7 @@ async def test_marketplace_obeys_source_and_read_policy(
     assert not data.is_error
     assert all("market.yandex.ru" not in request for request in requests)
     assert "Чтение карточек ограничено политикой инструментов" in data.content
+    assert "market.yandex.ru" not in data.content
     assert DEFAULT_WEB_SAFETY.filter_answer("Публичная ссылка", {tool.name}) == "Публичная ссылка"
 
 

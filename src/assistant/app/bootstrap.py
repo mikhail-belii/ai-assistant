@@ -239,7 +239,12 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
             RunCommandTool(),
             web_searcher,
             web_reader,
-            MarketplaceSearchTool(web_searcher, web_safety, plugins.policies),
+            MarketplaceSearchTool(
+                web_searcher,
+                web_safety,
+                plugins.policies,
+                mpstats_token=settings.marketplace_mpstats_token,
+            ),
         ]
         if plugins.reminder_deliveries:
             reminders = ReminderService(

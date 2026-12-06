@@ -34,16 +34,31 @@ from assistant.harness.session_index import SessionIndex
 from assistant.interfaces.approval_prompt import format_approval
 from assistant.interfaces.commands import ChatState, CommandHandler
 from assistant.interfaces.display import OutputCategory
+from assistant.interfaces.marketplace_links import marketplace_link_label, marketplace_links
 from assistant.observability import set_interface
 
 _TEXT_CHUNK_SIZE = 2000  # Leave room for supplementary Unicode characters.
 logger = logging.getLogger(__name__)
 
 
-async def send_text(bot: Bot, chat_id: int, text: str, *, private: bool = False) -> None:
+async def send_text(
+    bot: Bot,
+    chat_id: int,
+    text: str,
+    *,
+    private: bool = False,
+    reply_markup: InlineKeyboardMarkup | None = None,
+) -> None:
     for offset in range(0, len(text), _TEXT_CHUNK_SIZE):
         chunk = text[offset : offset + _TEXT_CHUNK_SIZE]
-        if private:
+        if reply_markup and offset + _TEXT_CHUNK_SIZE >= len(text):
+            await bot.send_message(
+                chat_id,
+                chunk,
+                reply_markup=reply_markup,
+                link_preview_options=LinkPreviewOptions(is_disabled=True) if private else None,
+            )
+        elif private:
             await bot.send_message(
                 chat_id, chunk, link_preview_options=LinkPreviewOptions(is_disabled=True)
             )
@@ -211,11 +226,27 @@ class TelegramInterface:
                     if isinstance(event, RunFailed):
                         await message.answer(f"Задача завершилась ошибкой. Трейс: {task.id}")
                     elif isinstance(event, RunFinished):
+                        links = marketplace_links(event.new_messages)
+                        keyboard = (
+                            InlineKeyboardMarkup(
+                                inline_keyboard=[
+                                    [
+                                        InlineKeyboardButton(
+                                            text=marketplace_link_label(link), url=link.url
+                                        )
+                                    ]
+                                    for link in links
+                                ]
+                            )
+                            if links
+                            else None
+                        )
                         await send_text(
                             self.bot,
                             chat_id,
                             event.answer or "Задача завершена.",
                             private=handle.task.private_integration is not None,
+                            reply_markup=keyboard,
                         )
                     else:
                         if isinstance(event, RunStarted) and state.outputs.enabled(
@@ -239,7 +270,6 @@ class TelegramInterface:
                                 status,
                                 private=handle.task.private_integration is not None,
                             )
-
             finally:
                 self._chats.pop(task.id, None)
 
