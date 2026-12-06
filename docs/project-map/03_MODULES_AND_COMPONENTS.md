@@ -18,7 +18,7 @@
 
 События (`events.py`): `TaskQueued`, `TaskPaused`, `TaskResumed`, `RunStarted`,
 `ContextCompacted`, `LLMResponded`, `ToolCallStarted`, `ApprovalRequested`,
-`ApprovalResolved`, `ToolCallFinished`, `RunFinished`, `RunFailed`.
+`ApprovalResolved`, `ToolCallFinished`, `InjectionDetected`, `RunFinished`, `RunFailed`.
 `StopReason = completed | max_steps | token_budget | cancelled`.
 
 ## core/agent — агентный цикл
@@ -113,7 +113,7 @@
 |---|---|---|
 | `cli.py` | `run_cli`, `console_loop`, `ConsoleRenderer`, `ConsolePrompter`, `ConsoleApprovalHandler`, `main`, `CliOptions`, `parse_cli_args`, `resolve_session` | консоль; флаги `-c/--continue -n/--new -r/--resume -l/--list`; сессии по проекту; при наличии Telegram-токена запускает и бота |
 | `commands.py` | `CommandHandler`, `ChatState`, `Prompter`, `ConfigSetting`, `CONFIG_SETTINGS` | команды `/help /models /model /default /add_provider /remove_provider /check /new /clear /chats /skill /logs /config /usage /show /sandbox /calendar`; `/new` создаёт новую сессию (старая остаётся), `/clear` очищает текущую, `/chats` перечисляет сессии каталога и переключает `ChatState.session_id`; `/config` пишет настройки в `.env` (через `env_file.write_env_values`) и применяет на лету (`sandbox_backend`, `sandbox_image`, `sandbox_network`, `log_level`) |
-| `display.py` | `OutputCategory`, `OutputFilter`, `parse_switch`, `DEFAULT_HIDDEN` | категории системных выводов; `prompt`/`memory`/`history`/`steps` скрыты по умолчанию (команда `/show`) |
+| `display.py` | `OutputCategory`, `OutputFilter`, `parse_switch`, `DEFAULT_HIDDEN` | категории системных выводов; `prompt`/`memory`/`history`/`steps` скрыты по умолчанию, `security` видна (команда `/show`) |
 | `welcome.py` | `render_welcome`, `prompt_text`, `resolve_accent`, `paint`, `supports_color` | приветственный экран: ASCII-баннер, рамка с проектом/моделью/сессией; акцент из `ASSISTANT_UI_COLOR` (имя/HEX/0–255), ASCII-фолбэк |
 | `telegram.py` | `TelegramInterface`, `TelegramPrompter`, `send_text` | бот: обработка сообщений, inline-подтверждения (`approval:` callbacks) |
 | `approval_prompt.py` | `format_approval` | общий текст запроса разрешения для консоли и Telegram |

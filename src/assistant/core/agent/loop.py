@@ -22,6 +22,7 @@ from assistant.core.contracts import (
     ContextCompacted,
     FinalEvent,
     GenerationSettings,
+    InjectionDetected,
     LLMClient,
     LLMResponded,
     LLMResponse,
@@ -42,7 +43,7 @@ from assistant.core.contracts import (
     Usage,
 )
 from assistant.core.models import ModelResolver, ResolvedModel
-from assistant.core.security import annotate_untrusted, log_detection
+from assistant.core.security import InjectionScan, annotate_untrusted, log_detection
 from assistant.core.tools import ToolRegistry
 from assistant.harness.approvals import ApprovalGate
 from assistant.observability.attributes import (
@@ -140,13 +141,13 @@ class Agent:
         """Подменить песочницу на лету (например, переключить local/docker)."""
         self._sandbox = sandbox
 
-    def _guard_tool_output(self, tool_name: str, content: str) -> str:
+    def _guard_tool_output(self, tool_name: str, content: str) -> tuple[str, InjectionScan]:
         """Пометить вывод инструмента, если в нём есть попытка внедрения инструкций."""
         if not self._injection_guard or not content:
-            return content
+            return content, InjectionScan()
         guarded, scan = annotate_untrusted(content, tool_name)
         log_detection(scan, origin="tool_output", tool=tool_name)
-        return guarded
+        return guarded, scan
 
     async def run(
         self,
@@ -632,7 +633,18 @@ class Agent:
                                 )
 
                             for call, (result, duration_ms) in zip(calls, outcomes, strict=True):
-                                tool_content = self._guard_tool_output(call.name, result.content)
+                                tool_content, injection = self._guard_tool_output(
+                                    call.name, result.content
+                                )
+                                if injection.detected:
+                                    yield InjectionDetected(
+                                        task_id=task.id,
+                                        step=step,
+                                        origin="tool_output",
+                                        tool=call.name,
+                                        severity=injection.severity,
+                                        reasons=list(injection.reasons),
+                                    )
                                 if prefetched:
                                     # У предварительного вызова нет message от модели.
                                     evidence = json.dumps(

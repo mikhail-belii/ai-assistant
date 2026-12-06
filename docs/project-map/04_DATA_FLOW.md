@@ -33,6 +33,7 @@ Agent.run(task, history, control)  ── асинхронный генерат�
   │          │     └─ ask   → emit ApprovalRequested → gate.ask → emit ApprovalResolved
   │          ├─ ToolRegistry.execute (параллельно через asyncio.gather)
   │          │     └─ (опционально) sandbox.run / memory.remember / httpx
+  │          ├─ emit InjectionDetected (если в выводе нашли инъекцию)
   │          └─ emit ToolCallFinished
   ▼
 RunFinished/RunFailed
@@ -47,6 +48,10 @@ RunFinished/RunFailed
 Все события — `AgentEvent` (pydantic, дискриминатор `type`). Источник — `Agent.run`
 и `AgentRuntime`. Потребители — `TaskHandle.events()` (интерфейс) и `EventSink`
 (`JsonlTracer`, пользовательские sinks из `Plugins.event_sinks`).
+
+`InjectionDetected` интерфейсы показывают системной строкой `[защита]` (категория
+`security`); в Telegram — сообщением «Защита: …». Событие не заменяет
+предупреждение в тексте инструмента и запись в лог.
 
 Полная последовательность: `task_queued → run_started → [llm_responded →
 tool_call_started → (approval_requested → approval_resolved) → tool_call_finished]*

@@ -2,6 +2,7 @@ from pytest import CaptureFixture, MonkeyPatch
 
 from assistant.core.context import MemoryContributor
 from assistant.core.contracts import (
+    InjectionDetected,
     LLMResponded,
     MemoryItem,
     Message,
@@ -286,6 +287,36 @@ def test_disabled_prompt_category_hides_only_prompt(capsys: CaptureFixture[str])
     assert "[системный промпт]" not in out
     assert "секретный промпт" not in out
     assert "[модель] deepseek" in out
+
+
+def test_injection_detected_is_shown_as_system_message(capsys: CaptureFixture[str]) -> None:
+    ConsoleRenderer(OutputFilter()).show(
+        InjectionDetected(
+            task_id="t1",
+            step=1,
+            origin="tool_output",
+            tool="read_file",
+            severity="high",
+            reasons=["override"],
+        )
+    )
+
+    out = capsys.readouterr().out
+    assert out.startswith("[защита]")
+    assert "read_file" in out
+    assert "попытка внедрения инструкций" in out
+    assert "попытка отменить прежние правила" in out
+
+
+def test_security_category_can_be_hidden(capsys: CaptureFixture[str]) -> None:
+    outputs = OutputFilter()
+    outputs.set(OutputCategory.SECURITY, False)
+
+    ConsoleRenderer(outputs).show(
+        InjectionDetected(task_id="t1", step=1, origin="tool_output", tool="read_file")
+    )
+
+    assert capsys.readouterr().out == ""
 
 
 def test_agent_answer_is_visible_when_all_system_outputs_are_off(

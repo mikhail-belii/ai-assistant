@@ -11,6 +11,7 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -204,9 +205,14 @@ def scan_injection(text: str) -> InjectionScan:
     return InjectionScan(detected=True, severity=severity, reasons=tuple(reasons))
 
 
+def describe_codes(codes: Iterable[str]) -> str:
+    """Перевести коды правил в человекочитаемые названия."""
+    return ", ".join(_REASON_LABELS.get(code, code) for code in codes)
+
+
 def describe_reasons(scan: InjectionScan) -> str:
     """Короткое описание сработавших правил для сообщений и логов."""
-    return ", ".join(scan.labels)
+    return describe_codes(scan.reasons)
 
 
 def log_detection(

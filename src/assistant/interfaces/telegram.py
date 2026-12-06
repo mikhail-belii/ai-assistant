@@ -20,6 +20,7 @@ from assistant.config import Settings
 from assistant.core.contracts import (
     ApprovalHandler,
     Decision,
+    InjectionDetected,
     RiskLevel,
     RunFailed,
     RunFinished,
@@ -30,6 +31,7 @@ from assistant.core.contracts import (
     ToolCallStarted,
 )
 from assistant.core.runtime import AgentRuntime
+from assistant.core.security import describe_codes
 from assistant.harness.session_index import SessionIndex
 from assistant.interfaces.approval_prompt import format_approval
 from assistant.interfaces.commands import ChatState, CommandHandler
@@ -222,6 +224,15 @@ class TelegramInterface:
                             OutputCategory.RUNTIME
                         ):
                             status = "Выполняю задачу."
+                        elif isinstance(event, InjectionDetected) and state.outputs.enabled(
+                            OutputCategory.SECURITY
+                        ):
+                            labels = describe_codes(event.reasons) or "подозрительные указания"
+                            where = event.tool or event.origin
+                            status = (
+                                f"Защита: {where} — попытка внедрения инструкций "
+                                f"({labels}). Данные помечены как недоверенные."
+                            )
                         elif isinstance(event, ToolCallStarted | ToolCallFinished) and (
                             state.outputs.enabled(OutputCategory.TOOLS)
                         ):
