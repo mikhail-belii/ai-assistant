@@ -151,5 +151,8 @@ Grafana и разными проектами Phoenix.
 
 Клиент не считает цену сам: он читает `x-litellm-response-cost` из ответа шлюза,
 добавляет её в `Usage.cost_usd`, локальный `usage_events.cost_usd` и счётчик
-`assistant.llm.cost`. Тарифы заданы в `model_info` в `litellm_config.yaml`;
-у локальных моделей там явные нули, поэтому их вызовы стоят `$0.00`.
+`assistant.llm.cost`. Цену считает LiteLLM по каталогу
+`model_prices_and_context_window.json`, который подтягивается с GitHub при старте
+шлюза и учитывает off-peak тарифы. В `litellm_config.yaml` цены облачных моделей
+не дублируются; явные нули заданы только локальным Ollama-моделям, которых в
+каталоге нет, — иначе шлюз не отдаст заголовок и вызов будет учтён как нулевой.

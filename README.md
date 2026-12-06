@@ -510,7 +510,16 @@ curl -H "Authorization: Bearer $LITELLM_API_KEY" http://localhost:4000/v1/models
 
 Каждый запрос к шлюзу несёт метаданные `task_id`, `session_id`, `source`, `interface`, `call_purpose` — по ним вызов в логах LiteLLM связывается с задачей ассистента.
 
-Стоимость запроса клиент берёт из ответа шлюза (`x-litellm-response-cost`, USD) и сохраняет вместе с токенами. В CLI она добавляется к строке шага и итога, когда больше нуля. Тарифы заданы в `model_info` в `litellm_config.yaml`: у локальных `qwen3:14b`, `bge-m3` и `nomic-embed-text` явные нули, у `deepseek-flash` — пиковые цены DeepSeek (off-peak вдвое ниже, поэтому оценка сверху). `/usage today` показывает итог и разбивку по моделям. Если для алиаса цена не задана, LiteLLM не возвращает заголовок и `/usage` считает такой вызов нулевым — для платной модели добавьте `input_cost_per_token` и `output_cost_per_token` в `model_info`.
+Провайдеры с OpenAI-совместимым API возвращают только количество токенов: денег в `usage` нет, стоимость добавляют лишь отдельные агрегаторы. Цену считает LiteLLM по своему каталогу `model_prices_and_context_window.json` и присылает заголовком `x-litellm-response-cost`; клиент сохраняет её вместе с токенами. В CLI стоимость добавляется к строке шага и итога, когда она больше нуля.
+
+Каталог уже содержит облачные модели, включая пиковые и off-peak тарифы DeepSeek, обновляется вместе с пакетом и подтягивается с GitHub при старте шлюза — поэтому в `litellm_config.yaml` цены облачных моделей не дублируются. Локальным `qwen3:14b`, `bge-m3` и `nomic-embed-text` заданы явные нули: Ollama-моделей в каталоге нет, а без цены LiteLLM не отдаёт заголовок и `/usage` считает такой вызов нулевым. Обновить цены без перезапуска:
+
+```bash
+curl -X POST http://localhost:4000/reload/model_cost_map \
+  -H "Authorization: Bearer $LITELLM_MASTER_KEY"
+```
+
+`/usage today` показывает итог в USD и разбивку по моделям.
 
 Шлюз публикует метрики на `/metrics` (callback `prometheus`) и отправляет
 OTel-спаны в общий Collector (callback `otel`). `prometheus.yml` скрапит его
