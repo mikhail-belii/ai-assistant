@@ -131,7 +131,7 @@
 | `forget` | `memory.py` | SAFE | удалить записи по тексту |
 | `clear_all` | `memory.py` | DANGEROUS | очистить всю память (подтверждение фразой) |
 | `web_search` | `web.py` | SAFE | поиск через Brave и Tavily при наличии ключей, резерв Bing RSS и Mwmbl, чтение верхних ссылок |
-| `marketplace_search` | `marketplace.py`, `marketplace_pages.py`, `marketplace_evidence.py` | SAFE | поиск по названию или артикулу, цены, рейтинг продавца, отметки оригинальности и сигналы из отзывов |
+| `marketplace_search` | `marketplace.py`, `marketplace_pages.py`, `marketplace_evidence.py`, `marketplace_reviews.py` | SAFE | поиск по названию или артикулу, сравнение проверенных предложений, пауза при блокировке, ссылки для ручной проверки, опциональные отзывы Ozon через MPSTATS |
 | `web_read` | `web.py` | SAFE | чтение страниц, извлечение фрагментов |
 | `create_reminder`, `cancel_reminder` | `reminders.py` | WRITE | поставить или отменить напоминание владельца. При создании возвращает текст подтверждения для владельца |
 | `list_reminders` | `reminders.py` | SAFE | получить активные напоминания владельца |

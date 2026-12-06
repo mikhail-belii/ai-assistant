@@ -56,7 +56,11 @@ pydantic-моделей внутри `contracts/`), что позволяет п
   через один процесс на рантайм.
 - **Поиск товаров** (`tools_builtin/marketplace.py`) — отбирает карточки
   Wildberries, Ozon и Яндекс Маркета из веб-поиска и читает их разметку
-  через общий загрузчик публичных страниц.
+  через общий загрузчик публичных страниц. Экземпляр инструмента хранит паузы
+  по витринам в общем рантайме, а `interfaces/marketplace_links.py` извлекает
+  ссылки ручной проверки для CLI и Telegram из результатов вызова.
+  `tools_builtin/marketplace_reviews.py`
+  дополняет отзывы Ozon через MPSTATS при наличии токена и разрешения на чтение.
 - **Agent** (`core/agent/loop.py`) — агентный цикл. Владеет `ToolRegistry`,
   `ContextManager`, `ApprovalGate`, `Sandbox`, `MemoryStore`, `ModelResolver`,
   `response_filter`. `run(task, history, control)` — асинхронный генератор событий.

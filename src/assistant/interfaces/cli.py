@@ -41,6 +41,7 @@ from assistant.harness.session_index import SessionIndex
 from assistant.interfaces.approval_prompt import format_approval
 from assistant.interfaces.commands import ChatState, CommandHandler
 from assistant.interfaces.display import OutputCategory, OutputFilter
+from assistant.interfaces.marketplace_links import marketplace_link_label, marketplace_links
 from assistant.interfaces.telegram import TelegramInterface, send_text
 from assistant.interfaces.welcome import prompt_text, render_welcome
 from assistant.observability import configure_logging, set_interface
@@ -326,6 +327,8 @@ class ConsoleRenderer:
                     else f" (остановлен: {event.stop_reason})"
                 )
                 print(f"\nАссистент{note}: {event.answer}")
+                for link in marketplace_links(event.new_messages):
+                    print(f"{marketplace_link_label(link)}\n{link.url}")
                 self.tag(
                     "итог",
                     f"шагов: {event.steps}, токенов: {event.usage.total_tokens}"

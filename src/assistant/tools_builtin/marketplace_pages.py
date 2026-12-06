@@ -16,6 +16,7 @@ from assistant.tools_builtin.marketplace_evidence import (
     SellerRating,
     seller_rating,
 )
+from assistant.tools_builtin.web_pages import PageContent
 
 type MarketName = Literal["wildberries", "ozon", "yandex_market"]
 type JsonObject = dict[str, JsonValue]
@@ -59,6 +60,15 @@ _REVIEWS = re.compile(
 )
 _UNAVAILABLE = {"outofstock", "soldout", "discontinued"}
 MARKETPLACE_ID = re.compile(r"[0-9]{2,20}")
+_CHALLENGE_PROMPT = re.compile(
+    r"(?:"
+    r"вы робот|вы не робот|проверка браузера|проверка на робота|"
+    r"(?:подтвердите|проверьте),? что вы (?:не робот|человек)|"
+    r"пожалуйста,? пройдите проверку|are you a robot|robot check|"
+    r"verify (?:that )?you are (?:a )?human|(?:checking|check) your browser"
+    r")",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -105,13 +115,38 @@ def article_url(market: MarketName, article: str) -> str:
             return f"https://www.wildberries.ru/catalog/{article}/detail.aspx"
         if market == "ozon":
             return f"https://www.ozon.ru/product/{article}/"
-    query = urlencode({"search" if market == "wildberries" else "text": article})
+    return store_search_url(market, article)
+
+
+def store_search_url(market: MarketName, terms: str) -> str:
+    query = urlencode({"search" if market == "wildberries" else "text": terms})
     search_pages = {
         "wildberries": "https://www.wildberries.ru/catalog/0/search.aspx",
         "ozon": "https://www.ozon.ru/search/",
         "yandex_market": "https://market.yandex.ru/search",
     }
     return f"{search_pages[market]}?{query}"
+
+
+def is_store_search_url(market: MarketName, url: str) -> bool:
+    try:
+        params = parse_qs(urlsplit(url).query, max_num_fields=1)
+    except ValueError:
+        return False
+    terms = params.get("search" if market == "wildberries" else "text", [])
+    return len(terms) == 1 and store_search_url(market, terms[0]) == url
+
+
+def is_store_challenge(html: str) -> bool:
+    page = PageContent()
+    try:
+        page.feed(html[:32_768])
+        page.close()
+    except ValueError:
+        return False
+    return any(
+        _CHALLENGE_PROMPT.fullmatch(line.strip(" .!?…:")) for line in (page.title, *page.blocks[:2])
+    )
 
 
 def article_matches(link: ProductLink, article: str) -> bool:
@@ -138,6 +173,11 @@ class ProductDetails:
     badge: Badge | None = None
     review_texts: tuple[str, ...] = ()
     reviews_url: str | None = None
+    gtin: str | None = None
+    brand: str | None = None
+    mpn: str | None = None
+    price_region: str | None = None
+    conditional_price: bool = False
 
 
 class _ProductMarkup(HTMLParser):
@@ -224,6 +264,50 @@ def _refers_to(link: ProductLink, url: str) -> bool:
     )
 
 
+def _identifier(value: JsonValue) -> str | None:
+    if isinstance(value, dict):
+        value = value.get("name")
+    if isinstance(value, (str, int)) and not isinstance(value, bool):
+        value = str(value).strip()
+        if 0 < len(value) <= 100:
+            return value
+    return None
+
+
+def _gtin(product: JsonObject) -> str | None:
+    found: set[str] = set()
+    for key in ("gtin", "gtin8", "gtin12", "gtin13", "gtin14"):
+        value = _identifier(product.get(key))
+        if value is None or not re.fullmatch(r"(?:[0-9]{8}|[0-9]{12,14})", value):
+            continue
+        digits = value.zfill(14)
+        checksum = sum(int(digit) * (3 if i % 2 == 0 else 1) for i, digit in enumerate(digits))
+        if int(digits) and checksum % 10 == 0:
+            found.add(digits)
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def _price_terms(offer: JsonObject | None) -> tuple[str | None, bool]:
+    if offer is None:
+        return None, False
+    region = _identifier(offer.get("eligibleRegion"))
+    specification = offer.get("priceSpecification")
+    specs = specification if isinstance(specification, list) else [specification]
+    conditions = {
+        "acceptedPaymentMethod",
+        "eligibleCustomerType",
+        "eligibleQuantity",
+        "validForMemberTier",
+    }
+    restricted = not region and bool(offer.get("eligibleRegion"))
+    return region, restricted or any(
+        node.get(key) is not None
+        for node in (offer, *specs)
+        if isinstance(node, dict)
+        for key in conditions
+    )
+
+
 def _product_details(product: JsonObject, link: ProductLink) -> ProductDetails:
     raw_offers = product.get("offers")
     nodes = raw_offers if isinstance(raw_offers, list) else [raw_offers]
@@ -258,6 +342,7 @@ def _product_details(product: JsonObject, link: ProductLink) -> ProductDetails:
     chosen = eligible[0] if len(eligible) == 1 else None
     if prices and len({item.currency for item, _ in prices}) == 1:
         price, chosen = min(prices, key=lambda item: item[0].amount)
+    price_region, conditional_price = _price_terms(chosen)
     if chosen is not None and "AggregateOffer" in _types(chosen):
         chosen = None
     seller = chosen.get("seller") if chosen is not None else None
@@ -289,6 +374,11 @@ def _product_details(product: JsonObject, link: ProductLink) -> ProductDetails:
         seller_rating=seller_score,
         seller_scope=not eligible or (len(eligible) == 1 and chosen is not None),
         review_texts=_review_texts(product.get("review")),
+        gtin=_gtin(product),
+        brand=_identifier(product.get("brand")),
+        mpn=_identifier(product.get("mpn")),
+        price_region=price_region,
+        conditional_price=conditional_price,
     )
 
 
@@ -311,14 +401,20 @@ def read_product(html: str, link: ProductLink) -> ProductDetails | None:
     unidentified: list[JsonObject] = []
     for product in parser.products:
         url = product.get("url") or product.get("@id")
+        sku_matches = link.sku is not None and _identifier(product.get("sku")) == link.sku
         if isinstance(url, str) and url:
-            if _refers_to(link, url):
+            target = _relative_product_link(link.market, link.url, url)
+            if (
+                target is not None
+                and target.product_id == link.product_id
+                and (target.sku == link.sku or (target.sku is None and sku_matches))
+            ):
                 selected.append(product)
-        else:
+        elif link.sku is None or sku_matches:
             unidentified.append(product)
     if len(selected) == 1 or (not selected and len(unidentified) == len(parser.products) == 1):
         details = _product_details((selected or unidentified)[0], link)
-    elif not parser.products and parser.meta.get("og:type") == "product":
+    elif not parser.products and link.sku is None and parser.meta.get("og:type") == "product":
         meta = parser.meta
         if meta.get("og:url") and not _refers_to(link, meta["og:url"]):
             return None

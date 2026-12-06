@@ -407,6 +407,40 @@ async def test_page_reads_evidence_and_revalidates_redirects(
 
 
 @pytest.mark.parametrize(
+    ("status", "headers", "challenge"),
+    [
+        (429, {"Retry-After": "82"}, False),
+        (403, {"CF-Mitigated": "challenge"}, True),
+        (302, {"Location": "/showcaptcha"}, True),
+    ],
+)
+async def test_page_reader_reports_rate_limit_and_does_not_follow_challenge(
+    monkeypatch: pytest.MonkeyPatch, status: int, headers: dict[str, str], challenge: bool
+) -> None:
+    requested: list[str] = []
+
+    async def resolve(url: httpx.URL) -> list[str]:
+        return ["93.184.216.34"]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requested.append(request.url.path)
+        return httpx.Response(status, headers=headers)
+
+    client = httpx.AsyncClient
+
+    def mocked_client(**kwargs: Any) -> httpx.AsyncClient:
+        return client(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(web_pages, "_public_addresses", resolve)
+    monkeypatch.setattr(web_pages.httpx, "AsyncClient", mocked_client)
+    with pytest.raises(web_pages.PageError) as raised:
+        await web_pages.fetch_document("https://example.org/product/123", WebSafetyPolicy())
+    assert requested == ["/product/123"]
+    assert raised.value.status_code == status and raised.value.challenge_required == challenge
+    assert raised.value.retry_after == ("82" if status == 429 else None)
+
+
+@pytest.mark.parametrize(
     "url",
     [
         "http://127.0.0.1/",
