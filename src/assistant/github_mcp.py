@@ -29,7 +29,9 @@ type McpTool = Literal[
     "issue_write",
     "list_issues",
     "list_pull_requests",
+    "merge_pull_request",
     "pull_request_read",
+    "pull_request_review_write",
     "push_files",
     "search_repositories",
 ]
@@ -47,13 +49,24 @@ _TOOLS: Final[tuple[McpTool, ...]] = (
     "issue_write",
     "list_issues",
     "list_pull_requests",
+    "merge_pull_request",
     "pull_request_read",
+    "pull_request_review_write",
     "push_files",
     "search_repositories",
 )
 _WRITES: Final = frozenset(
-    {"create_branch", "create_pull_request", "create_repository", "issue_write", "push_files"}
+    {
+        "create_branch",
+        "create_pull_request",
+        "create_repository",
+        "issue_write",
+        "merge_pull_request",
+        "pull_request_review_write",
+        "push_files",
+    }
 )
+PULL_REVIEW_SUBMITTED: Final = "pull request review submitted successfully"
 _PERMISSIONS: Final[dict[McpTool, str]] = {
     "actions_list": "Actions — Read",
     "create_branch": "Contents — Read and write",
@@ -66,7 +79,9 @@ _PERMISSIONS: Final[dict[McpTool, str]] = {
     "issue_write": "Issues — Read and write",
     "list_issues": "Issues — Read",
     "list_pull_requests": "Pull requests — Read",
+    "merge_pull_request": "Contents — Read and write",
     "pull_request_read": "Pull requests — Read",
+    "pull_request_review_write": "Pull requests — Read and write",
     "push_files": "Contents — Read and write, для CI также Workflows — Read and write",
     "search_repositories": "Metadata — Read",
 }
@@ -175,6 +190,23 @@ class GitHubMcpSession:
                 raise GitHubMcpError(f"GitHub MCP отклонил доступ токену.{detail}")
             if name == "get_commit" and "no commit found for sha" in message:
                 raise GitHubMcpNotFound("GitHub MCP не нашёл ветку или коммит.")
+            if name == "merge_pull_request" and any(
+                marker in message
+                for marker in (
+                    "required status check",
+                    "required review",
+                    "protected branch",
+                    "repository rule",
+                    "merge queue",
+                    "base branch policy",
+                    "merge is blocked",
+                    "pull request is not mergeable",
+                )
+            ):
+                raise GitHubMcpError(
+                    "GitHub заблокировал слияние. Проверьте конфликты, обязательные ревью, "
+                    "проверки и правила целевой ветки."
+                )
             if name in _WRITES:
                 raise GitHubMcpUncertainWrite(
                     "GitHub MCP не подтвердил операцию записи. Проверьте GitHub перед повтором."
@@ -193,7 +225,8 @@ class GitHubMcpSession:
                     value: JsonValue = json.loads(content)
                     return value
                 except ValueError:
-                    pass
+                    if name == "pull_request_review_write" and content == PULL_REVIEW_SUBMITTED:
+                        return {"message": content}
         if name in _WRITES:
             raise GitHubMcpUncertainWrite(
                 "GitHub MCP вернул неполное подтверждение записи. Проверьте GitHub перед повтором."

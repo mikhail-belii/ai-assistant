@@ -124,6 +124,40 @@ def format_approval(task: Task, call: ToolCall, risk: RiskLevel) -> str:
         if isinstance(files, list):
             for file in cast(list[dict[str, str]], files):
                 details.append(f"Файл {file['path']}\n" + indent(_visible(file["content"]), "    "))
+    elif call.name in {"github_submit_pull_review", "github_merge_pull"}:
+        details.extend(
+            [
+                f"Репозиторий — {call.arguments.get('repository', '')}",
+                f"Pull request — #{call.arguments.get('number', '')}",
+                f"Проверенный коммит — {call.arguments.get('head_sha', '')}",
+            ]
+        )
+        if call.name == "github_merge_pull":
+            action = "Слить pull request в GitHub"
+            impact = (
+                "GitHub добавит изменения в целевую ветку после проверки её правил. "
+                "Слияние может запустить настроенные автоматизации."
+            )
+            details.extend(
+                [
+                    f"Целевая ветка — {call.arguments.get('base', '')}",
+                    f"Коммит целевой ветки — {call.arguments.get('base_sha', '')}",
+                    f"Способ слияния — {call.arguments.get('method', 'merge')}",
+                ]
+            )
+        else:
+            action = "Опубликовать ревью pull request"
+            impact = "Ревью увидят участники репозитория с доступом к этому PR."
+            events = {
+                "COMMENT": "Комментарий",
+                "APPROVE": "Одобрение",
+                "REQUEST_CHANGES": "Запрос изменений",
+            }
+            event = str(call.arguments.get("event", "COMMENT"))
+            details.append(f"Решение — {events.get(event, event)}")
+            body = call.arguments.get("body")
+            if isinstance(body, str) and body:
+                details.append("Текст ревью\n" + indent(_visible(body), "    "))
     elif call.name in {"github_create_issue", "github_create_pull", "github_create_draft_pull"}:
         action = {
             "github_create_issue": "Создать issue",

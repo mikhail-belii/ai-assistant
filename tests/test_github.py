@@ -138,6 +138,180 @@ class GitHubTransport:
         pytest.fail(f"Unexpected MCP tool: {name}")
 
 
+class PullReviewTransport:
+    def __init__(self) -> None:
+        self.item = {
+            **_ITEM,
+            "draft": False,
+            "merged": False,
+            "user": {"login": "owner"},
+            "head": {"ref": _BRANCH, "sha": _COMMIT},
+            "base": {"ref": "main", "sha": _PARENT},
+            "changed_files": 2,
+        }
+        self.writes: list[tuple[str, dict[str, Any]]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        return _mcp_response(request, self.call)
+
+    def call(self, name: str, args: dict[str, Any]) -> Any:
+        if name == "get_me":
+            return {"login": "owner"}
+        assert f"{args['owner']}/{args['repo']}" == _REPO
+        assert args["pullNumber"] == 15
+        if name == "pull_request_read":
+            if args["method"] == "get":
+                return self.item
+            if args["method"] == "get_files":
+                assert args["page"] == 1 and args["perPage"] == 5
+                return [
+                    {"filename": "app.py", "additions": 1, "patch": "@@ -0,0 +1 @@\n+x = 1"},
+                    {"filename": ".env", "patch": "+SuperPrivateData"},
+                ]
+            assert args["method"] == "get_check_runs"
+            return {
+                "total_count": 1,
+                "check_runs": [{"name": "CI", "status": "completed", "conclusion": "success"}],
+            }
+        self.writes.append((name, args))
+        if name == "pull_request_review_write":
+            return {"message": "pull request review submitted successfully"}
+        assert name == "merge_pull_request"
+        self.item["merged"] = True
+        return {"merged": True, "sha": _TREE}
+
+
+@pytest.mark.parametrize("confirm_merge", [True, False])
+async def test_github_reviews_and_merges_pr_only_after_approval(
+    tmp_path: Path, confirm_merge: bool
+) -> None:
+    remote = PullReviewTransport()
+    github = GitHubClient(
+        SecretStr(_TOKEN), (_REPO,), transport=httpx.MockTransport(remote), write_enabled=True
+    )
+    llm = FakeLLMClient(
+        [
+            reply_tool_calls(call("github_review_pull", repository=_REPO, number=15)),
+            reply_tool_calls(
+                call(
+                    "github_submit_pull_review",
+                    repository=_REPO,
+                    number=15,
+                    head_sha=_COMMIT,
+                    body="CI прошёл. В диффе нет замечаний.",
+                )
+            ),
+            reply_tool_calls(
+                call(
+                    "github_merge_pull",
+                    repository=_REPO,
+                    number=15,
+                    base="main",
+                    base_sha=_PARENT,
+                    head_sha=_COMMIT,
+                    method="squash",
+                )
+            ),
+            reply_text("Результат получен."),
+        ]
+    )
+    approval = Mock(
+        request=AsyncMock(
+            side_effect=[
+                Decision.approve(),
+                Decision.approve(),
+                Decision.approve() if confirm_merge else Decision.deny("отказ владельца"),
+            ]
+        )
+    )
+    runtime = await build_runtime(
+        Settings.load(None, workdir=tmp_path, memory_enabled=False),
+        Plugins(
+            llm=llm,
+            github=github,
+            owner_approval=approval,
+            policies=PolicySet(owner=Policy(approval_required_from=None)),
+        ),
+    )
+    async with runtime:
+        result = await (
+            await runtime.submit(
+                Task(text=f"Проведи ревью PR #15 в {_REPO}, опубликуй его и слей PR в main.")
+            )
+        ).result()
+    assert isinstance(result, RunFinished)
+    review_result = next(
+        message.content for message in llm.requests[1].messages if message.role == "tool"
+    )
+    assert "app.py" in review_result and "+x = 1" in review_result and "success" in review_result
+    assert "SuperPrivateData" not in review_result
+    assert [entry.args[1].name for entry in approval.request.await_args_list] == [
+        "github_access",
+        "github_submit_pull_review",
+        "github_merge_pull",
+    ]
+    review_prompt = format_approval(*approval.request.await_args_list[1].args)
+    assert "Комментарий" in review_prompt and "В диффе нет замечаний." in review_prompt
+    merge_prompt = format_approval(*approval.request.await_args_list[2].args)
+    assert (
+        "#15" in merge_prompt
+        and "Целевая ветка — main" in merge_prompt
+        and "squash" in merge_prompt
+    )
+    assert _COMMIT in merge_prompt and _PARENT in merge_prompt
+    assert remote.writes[0] == (
+        "pull_request_review_write",
+        {
+            "owner": "owner",
+            "repo": "project",
+            "pullNumber": 15,
+            "method": "create",
+            "commitID": _COMMIT,
+            "event": "COMMENT",
+            "body": "CI прошёл. В диффе нет замечаний.",
+        },
+    )
+    if confirm_merge:
+        assert remote.writes[1] == (
+            "merge_pull_request",
+            {
+                "owner": "owner",
+                "repo": "project",
+                "pullNumber": 15,
+                "merge_method": "squash",
+                "expectedHeadSha": _COMMIT,
+            },
+        )
+    else:
+        assert len(remote.writes) == 1
+
+
+async def test_github_refuses_stale_merge_and_self_approval() -> None:
+    remote = PullReviewTransport()
+    github = GitHubClient(
+        SecretStr(_TOKEN), (_REPO,), transport=httpx.MockTransport(remote), write_enabled=True
+    )
+    with pytest.raises(GitHubError, match=r"целев.*измени"):
+        await github.merge_pull(
+            _REPO, 15, base="release", base_sha=_PARENT, head_sha=_COMMIT, method="merge"
+        )
+    with pytest.raises(GitHubError, match="новый коммит"):
+        await github.merge_pull(
+            _REPO, 15, base="main", base_sha=_TREE, head_sha=_COMMIT, method="merge"
+        )
+    with pytest.raises(GitHubError, match="другой коммит"):
+        await github.submit_pull_review(
+            "task", _REPO, 15, head_sha=_TREE, event="COMMENT", body="Ревью."
+        )
+    with pytest.raises(GitHubError, match="COMMENT"):
+        await github.submit_pull_review(
+            "task", _REPO, 15, head_sha=_COMMIT, event="APPROVE", body="Ревью."
+        )
+    with pytest.raises(GitHubError, match="изменилась"):
+        await github.review_pull(_REPO, 15, 2, expected_head_sha=_TREE, expected_base_sha=_PARENT)
+    assert remote.writes == []
+
+
 class GitDataTransport:
     def __init__(self) -> None:
         self.calls: list[str] = []

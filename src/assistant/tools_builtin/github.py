@@ -19,6 +19,8 @@ from assistant.github import (
     GitHubClient,
     ItemKind,
     ItemState,
+    MergeMethod,
+    ReviewEvent,
     branch_name,
     contains_secret,
     owner_name,
@@ -39,6 +41,7 @@ Branch = Annotated[
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=240)]
 CodePath = Annotated[str, AfterValidator(repository_path)]
 WritePath = Annotated[str, AfterValidator(writable_path)]
+CommitSha = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{40}$")]
 _MAX_COMMIT_CHARS = 16_000
 
 
@@ -62,6 +65,44 @@ class ListItemsArgs(PageArgs):
 class GetItemArgs(RepositoryArgs):
     kind: ItemKind
     number: int = Field(gt=0)
+
+
+class PullArgs(RepositoryArgs):
+    model_config = ConfigDict(extra="forbid")
+
+    number: int = Field(gt=0, description="Номер pull request.")
+
+
+class ReviewPullArgs(PullArgs):
+    page: int = Field(default=1, ge=1, le=1000)
+    expected_head_sha: CommitSha | None = Field(
+        default=None, description="head_sha с первой страницы."
+    )
+    expected_base_sha: CommitSha | None = Field(
+        default=None, description="base_sha с первой страницы."
+    )
+
+
+class SubmitPullReviewArgs(PullArgs):
+    head_sha: CommitSha = Field(description="head_sha из ревью PR.")
+    event: ReviewEvent = Field(
+        default="COMMENT", description="Для собственного PR используйте COMMENT."
+    )
+    body: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=3000)]
+
+    @field_validator("body")
+    @classmethod
+    def _protect_secret(cls, value: str) -> str:
+        if contains_secret(value):
+            raise ValueError("Удалите значения, похожие на секреты, из текста ревью.")
+        return value
+
+
+class MergePullArgs(PullArgs):
+    base: Branch = Field(description="Целевая ветка из ревью PR.")
+    base_sha: CommitSha = Field(description="base_sha из ревью PR.")
+    head_sha: CommitSha = Field(description="head_sha из ревью PR.")
+    method: MergeMethod = Field(default="merge", description="Способ слияния GitHub.")
 
 
 class ListRunsArgs(PageArgs):
@@ -243,6 +284,64 @@ class GetGitHubItemTool(_GitHubTool[GetItemArgs]):
         )
 
 
+class ReviewGitHubPullTool(_GitHubTool[ReviewPullArgs]):
+    name = "github_review_pull"
+    description = (
+        "Прочитать дифф PR для ревью. Вернуть изменения, точные SHA веток и проверки CI "
+        "на первой странице. Для next_page передайте те же SHA."
+    )
+    args_model = ReviewPullArgs
+
+    async def run(self, args: ReviewPullArgs, ctx: ToolContext) -> ToolResult:
+        return _result(
+            await self._owner_client(ctx).review_pull(
+                args.repository,
+                args.number,
+                args.page,
+                expected_head_sha=args.expected_head_sha,
+                expected_base_sha=args.expected_base_sha,
+            )
+        )
+
+
+class SubmitGitHubPullReviewTool(_GitHubTool[SubmitPullReviewArgs]):
+    name = "github_submit_pull_review"
+    description = "Опубликовать ревью для проверенного коммита PR по поручению владельца."
+    risk = RiskLevel.DANGEROUS
+    args_model = SubmitPullReviewArgs
+
+    async def run(self, args: SubmitPullReviewArgs, ctx: ToolContext) -> ToolResult:
+        return _result(
+            await self._owner_client(ctx).submit_pull_review(
+                ctx.task.id,
+                args.repository,
+                args.number,
+                head_sha=args.head_sha,
+                event=args.event,
+                body=args.body,
+            )
+        )
+
+
+class MergeGitHubPullTool(_GitHubTool[MergePullArgs]):
+    name = "github_merge_pull"
+    description = "Слить проверенный PR в указанную целевую ветку по поручению владельца."
+    risk = RiskLevel.DANGEROUS
+    args_model = MergePullArgs
+
+    async def run(self, args: MergePullArgs, ctx: ToolContext) -> ToolResult:
+        return _result(
+            await self._owner_client(ctx).merge_pull(
+                args.repository,
+                args.number,
+                base=args.base,
+                base_sha=args.base_sha,
+                head_sha=args.head_sha,
+                method=args.method,
+            )
+        )
+
+
 class ListGitHubRunsTool(_GitHubTool[ListRunsArgs]):
     name = "github_list_runs"
     description = "Показать результаты запусков GitHub Actions в репозитории или ветке."
@@ -410,11 +509,18 @@ _READ_TOOLS = (
     ListGitHubRepositoriesTool,
     ListGitHubItemsTool,
     GetGitHubItemTool,
+    ReviewGitHubPullTool,
     ListGitHubRunsTool,
     ListGitHubFilesTool,
     ReadGitHubFileTool,
 )
-_WRITE_TOOLS = (CreateGitHubIssueTool, CreateGitHubPullTool, CreateGitHubDraftPullTool)
+_WRITE_TOOLS = (
+    CreateGitHubIssueTool,
+    CreateGitHubPullTool,
+    CreateGitHubDraftPullTool,
+    SubmitGitHubPullReviewTool,
+    MergeGitHubPullTool,
+)
 GITHUB_TOOLS = frozenset(
     tool.name
     for tool in (

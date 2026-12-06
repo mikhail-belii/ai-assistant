@@ -339,6 +339,11 @@ requests, а также статусы запусков GitHub Actions по ре
 В режиме записи ассистент может создать issue и открыть обычный PR или черновик
 из запушенной ветки того же репозитория. Включение режима записи требует отдельной
 настройки, а публикация — подтверждения с репозиторием, текстом и ветками.
+Для ревью ассистент читает дифф PR по страницам и показывает доступные проверки
+CI. Публикация ревью и слияние в целевую ветку требуют отдельных подтверждений.
+Ассистент сверяет SHA перед записью. Если PR открыт от имени владельца токена,
+ревью можно опубликовать как комментарий. GitHub применяет правила защиты ветки
+и доступные в репозитории способы слияния.
 Публикация кода включается отдельно. Ассистент создаёт один коммит от
 подтверждённого SHA и публикует его в новой ветке.
 Также можно создать личный репозиторий или репозиторий организации с начальным
@@ -360,6 +365,9 @@ README и добавить workflow CI для проекта Python с uv.
 | Создать ветку и опубликовать коммит с кодом | **Contents — Read and write** | `ASSISTANT_GITHUB_CODE_WRITE_ENABLED=true` |
 | Читать / создавать issues | **Issues — Read** / **Issues — Read and write** | Для создания `ASSISTANT_GITHUB_WRITE_ENABLED=true` |
 | Читать / открывать обычные PR и черновики | **Pull requests — Read** / **Pull requests — Read and write** | Для открытия `ASSISTANT_GITHUB_WRITE_ENABLED=true` |
+| Читать изменения PR и проверки коммита | **Pull requests — Read**, **Checks — Read** для проверок | Разрешить репозиторий в ассистенте |
+| Публиковать ревью PR | **Pull requests — Read and write** | `ASSISTANT_GITHUB_WRITE_ENABLED=true` |
+| Сливать pull request | **Pull requests — Read** для чтения PR, **Contents — Read and write** для слияния | `ASSISTANT_GITHUB_WRITE_ENABLED=true` |
 | Смотреть историю и статусы запусков CI | **Actions — Read** | Разрешить репозиторий в ассистенте |
 | Добавить файл workflow в новой ветке | **Contents — Read and write** и **Workflows — Read and write** | `ASSISTANT_GITHUB_WORKFLOW_WRITE_ENABLED=true` |
 | Создать личный репозиторий или репозиторий организации через GitHub MCP | **Repository creation — Read and write** либо **Administration — Read and write** | `ASSISTANT_GITHUB_REPOSITORY_CREATION_OWNER` |
@@ -394,6 +402,8 @@ ASSISTANT_GITHUB_WORKFLOW_WRITE_ENABLED=true
 
 - `/github ask Покажи открытые issues в owner/repository`
 - `/github ask Покажи описание PR #15`
+- `/github ask Проведи ревью PR #15 в owner/repository и перечисли замечания`
+- `/github ask Проведи ревью PR #15 в owner/repository, опубликуй комментарий и слей в main через squash, если нет блокирующих замечаний`
 - `/github ask Как прошли последние запуски Actions в ветке main?`
 - `/github ask Прочитай README.md в main репозитория owner/repository`
 - `/github ask Добавь раздел запуска в README.md и опубликуй коммит в новой ветке feature/setup-docs`
