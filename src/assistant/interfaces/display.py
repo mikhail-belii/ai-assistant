@@ -19,6 +19,7 @@ class OutputCategory(StrEnum):
     APPROVAL = "approval"
     TOOLS = "tools"
     ERRORS = "errors"
+    SECURITY = "security"
     SUMMARY = "summary"
 
 
@@ -45,6 +46,7 @@ CATEGORY_DESCRIPTIONS: dict[OutputCategory, str] = {
     OutputCategory.APPROVAL: "запросы подтверждения",
     OutputCategory.TOOLS: "вызовы и результаты инструментов",
     OutputCategory.ERRORS: "ошибки",
+    OutputCategory.SECURITY: "попытки внедрения инструкций",
     OutputCategory.SUMMARY: "итог задачи",
 }
 

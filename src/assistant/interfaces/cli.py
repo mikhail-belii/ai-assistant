@@ -19,6 +19,7 @@ from assistant.core.contracts import (
     ApprovalResolved,
     ContextCompacted,
     Decision,
+    InjectionDetected,
     LLMResponded,
     Message,
     RiskLevel,
@@ -34,6 +35,7 @@ from assistant.core.contracts import (
     ToolCallStarted,
 )
 from assistant.core.runtime import AgentRuntime
+from assistant.core.security import describe_codes
 from assistant.first_run import ensure_user_config
 from assistant.harness.session_index import SessionIndex
 from assistant.interfaces.approval_prompt import format_approval
@@ -294,6 +296,15 @@ class ConsoleRenderer:
                     "подтверждение",
                     f"{event.call.name}, {event.decided_by}: {verdict}",
                     OutputCategory.APPROVAL,
+                )
+            case InjectionDetected():
+                labels = describe_codes(event.reasons) or "подозрительные указания"
+                where = f"инструмент {event.tool}" if event.tool else event.origin
+                self.tag(
+                    "защита",
+                    f"{where}: обнаружена попытка внедрения инструкций ({labels}). "
+                    "Вывод помечен как недоверенные данные.",
+                    OutputCategory.SECURITY,
                 )
             case ToolCallStarted() if event.call.name != CreateReminderTool.name:
                 self.block("вызов инструмента", _call_text(event.call), OutputCategory.TOOLS)

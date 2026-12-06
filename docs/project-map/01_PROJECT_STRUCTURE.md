@@ -33,6 +33,9 @@ src/assistant/
 │   │   ├── __init__.py   # → AgentRuntime, TaskHandle, RuntimeClosedError
 │   │   └── runtime.py    # очередь задач, приоритет владельца, пауза/возобновление
 │   ├── gateway.py        # GatewayPolicy, GatewayPolicyError — запрет прямых вызовов провайдеров
+│   ├── security/
+│   │   ├── __init__.py   # → InjectionScan, scan_injection, annotate_untrusted, normalize_text
+│   │   └── injection.py  # эвристики prompt injection, пометка вывода инструментов
 │   ├── context/
 │   │   ├── __init__.py   # → ContextManager, contributors, summarizer, tokens
 │   │   ├── manager.py    # ContextManager, ContextLimits, SummaryState, PreparedContext
@@ -126,7 +129,7 @@ tests/                    # тесты (pytest, asyncio auto)
 ├── test_web_research.py
 ├── core/                 # test_agent, test_context, test_models, test_runtime,
 │                         # test_openai_compatible, test_registry, test_summarization,
-│                         # test_cancellation
+│                         # test_cancellation, test_injection
 ├── harness/              # test_policy, test_approvals, test_tracing, test_sessions, test_sandbox
 ├── app/                  # test_bootstrap
 ├── interfaces/           # test_cli, test_commands, test_telegram

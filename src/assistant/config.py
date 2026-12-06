@@ -75,6 +75,7 @@ class Settings(BaseSettings):
     data_dir: Path | None = None
     system_prompt: str | None = None
     ui_color: str | None = None
+    prompt_injection_guard: bool = True
 
     skills_dir: Path = Path("skills")
     memory_enabled: bool = True

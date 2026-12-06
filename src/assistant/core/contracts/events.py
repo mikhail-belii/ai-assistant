@@ -100,6 +100,18 @@ class ToolCallFinished(_Event):
     duration_ms: int
 
 
+class InjectionDetected(_Event):
+    """В недоверенном выводе найдены признаки prompt injection."""
+
+    type: Literal["injection_detected"] = "injection_detected"
+    step: int
+    # Где сработала проверка: tool_output, memory_recall, memory_write.
+    origin: str
+    tool: str = ""
+    severity: str = "high"
+    reasons: list[str] = Field(default_factory=list[str])
+
+
 StopReason = Literal["completed", "max_steps", "token_budget", "cancelled"]
 
 
@@ -134,6 +146,7 @@ AgentEvent = Annotated[
     | ApprovalRequested
     | ApprovalResolved
     | ToolCallFinished
+    | InjectionDetected
     | RunFinished
     | RunFailed,
     Field(discriminator="type"),

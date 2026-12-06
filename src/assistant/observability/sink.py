@@ -11,6 +11,7 @@ from assistant.core.contracts import (
     AgentEvent,
     ApprovalResolved,
     ContextCompacted,
+    InjectionDetected,
     LLMResponded,
     RunFailed,
     RunFinished,
@@ -59,6 +60,12 @@ def _event_attributes(event: AgentEvent) -> dict[str, AttributeValue]:
             attrs["assistant.tool.duration_ms"] = event.duration_ms
             attrs["assistant.tool.is_error"] = event.result.is_error
             attrs["assistant.tool.status"] = "error" if event.result.is_error else "success"
+        case InjectionDetected():
+            attrs["assistant.security.origin"] = event.origin
+            attrs["assistant.security.severity"] = event.severity
+            attrs["assistant.security.reasons"] = ", ".join(event.reasons)
+            if event.tool:
+                attrs["assistant.security.tool"] = event.tool
         case RunFinished():
             attrs["assistant.run.stop_reason"] = event.stop_reason
             attrs["assistant.run.steps"] = event.steps

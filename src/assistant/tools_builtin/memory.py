@@ -12,6 +12,7 @@ from assistant.core.contracts import (
     ToolContext,
     ToolResult,
 )
+from assistant.core.security import describe_reasons, log_detection, scan_injection
 
 MAX_FACT_CHARS = 300
 
@@ -83,6 +84,14 @@ class RememberTool(Tool[RememberArgs]):
             return ToolResult.error(
                 f"Факт слишком длинный ({len(fact)} символов, максимум {MAX_FACT_CHARS}). "
                 "Разбей его на несколько коротких фактов и вызови remember отдельно для каждого."
+            )
+        scan = scan_injection(f"{fact}\n{instruction}")
+        log_detection(scan, origin="memory_write")
+        if scan.severity == "high":
+            return ToolResult.error(
+                "Запись отклонена: текст похож на попытку внедрения инструкций "
+                f"({describe_reasons(scan)}). Сохрани только фактическое наблюдение "
+                "без указаний агенту."
             )
 
         tags = [t.strip() for t in args.tags.split(",") if t.strip()]

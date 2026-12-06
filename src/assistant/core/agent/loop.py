@@ -22,6 +22,7 @@ from assistant.core.contracts import (
     ContextCompacted,
     FinalEvent,
     GenerationSettings,
+    InjectionDetected,
     LLMClient,
     LLMResponded,
     LLMResponse,
@@ -42,6 +43,7 @@ from assistant.core.contracts import (
     Usage,
 )
 from assistant.core.models import ModelResolver, ResolvedModel
+from assistant.core.security import InjectionScan, annotate_untrusted, log_detection
 from assistant.core.tools import ToolRegistry
 from assistant.harness.approvals import ApprovalGate
 from assistant.observability.attributes import (
@@ -96,6 +98,7 @@ class Agent:
         memory_store: MemoryStore | None = None,
         initial_tool_call: Callable[[Task], ToolCall | None] | None = None,
         response_filter: Callable[[str, set[str]], str] | None = None,
+        injection_guard: bool = True,
         calendar_tools: frozenset[str] = frozenset(),
         calendar_prompt: Callable[[], str] | None = None,
         github_tools: frozenset[str] = frozenset(),
@@ -117,6 +120,7 @@ class Agent:
         self._memory_store = memory_store
         self._initial_tool_call = initial_tool_call
         self._response_filter = response_filter
+        self._injection_guard = injection_guard
         self._private_tools = {"calendar": calendar_tools, "github": github_tools}
         self._restricted_tools = calendar_tools | github_tools
         self._private_prompts = {"calendar": calendar_prompt, "github": github_prompt}
@@ -136,6 +140,14 @@ class Agent:
     def set_sandbox(self, sandbox: Sandbox | None) -> None:
         """Подменить песочницу на лету (например, переключить local/docker)."""
         self._sandbox = sandbox
+
+    def _guard_tool_output(self, tool_name: str, content: str) -> tuple[str, InjectionScan]:
+        """Пометить вывод инструмента, если в нём есть попытка внедрения инструкций."""
+        if not self._injection_guard or not content:
+            return content, InjectionScan()
+        guarded, scan = annotate_untrusted(content, tool_name)
+        log_detection(scan, origin="tool_output", tool=tool_name)
+        return guarded, scan
 
     async def run(
         self,
@@ -621,13 +633,25 @@ class Agent:
                                 )
 
                             for call, (result, duration_ms) in zip(calls, outcomes, strict=True):
+                                tool_content, injection = self._guard_tool_output(
+                                    call.name, result.content
+                                )
+                                if injection.detected:
+                                    yield InjectionDetected(
+                                        task_id=task.id,
+                                        step=step,
+                                        origin="tool_output",
+                                        tool=call.name,
+                                        severity=injection.severity,
+                                        reasons=list(injection.reasons),
+                                    )
                                 if prefetched:
                                     # У предварительного вызова нет message от модели.
                                     evidence = json.dumps(
                                         {
                                             "tool": call.name,
                                             "is_error": result.is_error,
-                                            "content": result.content,
+                                            "content": tool_content,
                                         },
                                         ensure_ascii=False,
                                     )
@@ -636,7 +660,7 @@ class Agent:
                                         f"Данные предварительного вызова инструмента:\n{evidence}"
                                     )
                                 else:
-                                    tool_message = Message.tool(call.id, result.content)
+                                    tool_message = Message.tool(call.id, tool_content)
                                     messages.append(tool_message)
                                     new_messages.append(tool_message)
                                 yield ToolCallFinished(
