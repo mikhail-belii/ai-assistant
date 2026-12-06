@@ -124,6 +124,49 @@ def test_old_database_keeps_cost_and_drops_legacy_source(tmp_path: Path) -> None
     assert "cost_source" not in columns
 
 
+def test_old_database_without_cost_column_gets_zero_cost(tmp_path: Path) -> None:
+    path = tmp_path / "usage.db"
+    with sqlite3.connect(path) as connection:
+        connection.execute(
+            """
+            CREATE TABLE usage_events (
+                task_id TEXT NOT NULL, at TEXT NOT NULL, model TEXT NOT NULL,
+                provider TEXT NOT NULL, input_tokens INTEGER NOT NULL,
+                output_tokens INTEGER NOT NULL, cached_tokens INTEGER NOT NULL,
+                source TEXT NOT NULL, interface TEXT NOT NULL, purpose TEXT NOT NULL
+            )
+            """
+        )
+        connection.execute(
+            """
+            INSERT INTO usage_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "task-1",
+                datetime.now(UTC).isoformat(),
+                "fake",
+                "local",
+                10,
+                5,
+                0,
+                "owner",
+                "cli",
+                "agent",
+            ),
+        )
+
+    store = UsageStore(path)
+    totals = store.totals_since(datetime.now(UTC) - timedelta(minutes=1))
+
+    assert totals.tokens == 15
+    assert totals.cost_usd == 0
+    with sqlite3.connect(path) as connection:
+        columns = {
+            str(row[1]) for row in connection.execute("PRAGMA table_info(usage_events)").fetchall()
+        }
+    assert "cost_usd" in columns
+
+
 def test_record_usage_stores_cost(tmp_path: Path) -> None:
     store = UsageStore(tmp_path / "usage.db")
     set_usage_store(store)
