@@ -26,7 +26,7 @@ from assistant.harness.session_index import SessionIndex
 from assistant.interfaces.cli import CLI_SESSION_ID, ConsoleRenderer, console_loop
 from assistant.interfaces.commands import ChatState
 from assistant.interfaces.telegram import TelegramInterface
-from assistant.liquipedia import LiquipediaClient
+from assistant.pandascore import PandaScoreClient
 from assistant.testing import DangerousEchoTool, FakeLLMClient, call, reply_text, reply_tool_calls
 from assistant.tools_builtin import marketplace, web
 from assistant.tools_builtin.marketplace_pages import article_url, store_search_url
@@ -61,46 +61,26 @@ async def test_cli_task_completes_while_telegram_connects_and_after_failure(tmp_
 
 
 async def test_dota2_tournament_in_cli_and_schedule_followup_in_telegram(tmp_path: Path) -> None:
-    title = "ESL One/Bangkok/2024"
-    source_url = "https://liquipedia.net/dota2/ESL_One/Bangkok/2024"
-    source = {
-        "page_url": source_url,
-        "fetched_at": "2026-12-01T10:00:00Z",
-        "is_stale": False,
-    }
-    data = [
-        {"candidates": [{"canonical_title": title, "entity_type": "tournament"}]},
-        {"canonical_title": title, "prize_pool": "$1,000,000"},
-        {"matches": [{"start_time": "2024-12-15T10:00:00Z", "status": "finished"}]},
-    ]
-    client = Mock(spec=LiquipediaClient)
-    client.call = AsyncMock(
+    title = "ESL One Bangkok 2024"
+    source_url = "https://www.pandascore.co/"
+    client = Mock(spec=PandaScoreClient)
+    client.collect = AsyncMock(
         side_effect=[
-            {
-                "ok": True,
-                "data": item,
-                "source": source,
-                "warnings": [],
-                "coverage": {},
-                "error": None,
-            }
-            for item in data
+            ([{"name": title, "prizepool": "$1,000,000"}], False),
+            ([{"name": "Матч", "begin_at": "2024-12-15T10:00:00Z", "status": "finished"}], False),
         ]
     )
-    client.close = AsyncMock()
     llm = FakeLLMClient(
         [
-            reply_tool_calls(
-                call("search_dota2_entities", query="ESL One Bangkok 2024", types=["tournament"])
-            ),
-            reply_tool_calls(call("get_dota2_tournament", canonical_title=title)),
+            reply_tool_calls(call("list_dota2_tournaments", tournament=title)),
             reply_text("Призовой фонд ESL One Bangkok — $1 000 000."),
             reply_tool_calls(
                 call(
                     "list_dota2_matches",
-                    scope_type="tournament",
-                    canonical_title=title,
-                    status=None,
+                    tournament=title,
+                    status="finished",
+                    start="2024-12-15T00:00:00Z",
+                    end="2024-12-16T00:00:00Z",
                 )
             ),
             reply_text("Матч начался в 17:00 по Томску."),
@@ -108,7 +88,7 @@ async def test_dota2_tournament_in_cli_and_schedule_followup_in_telegram(tmp_pat
     )
     runtime = await build_runtime(
         Settings.load(None, workdir=tmp_path, memory_enabled=False),
-        Plugins(llm=llm, liquipedia=client),
+        Plugins(llm=llm, pandascore=client),
     )
     bot = Mock(spec=Bot, send_message=AsyncMock())
     telegram = TelegramInterface(bot, owner_id=42, console_approval=Mock())
@@ -122,14 +102,12 @@ async def test_dota2_tournament_in_cli_and_schedule_followup_in_telegram(tmp_pat
         incoming = Mock(spec=Message, chat=Mock(id=42), text="А когда был матч этого турнира?")
         await handler(incoming)
 
-    client.close.assert_awaited_once()
-    assert [entry.args[0] for entry in client.call.await_args_list] == [
-        "search_dota2_entities",
-        "get_dota2_tournament",
-        "list_dota2_matches",
+    assert [entry.args[0] for entry in client.collect.await_args_list] == [
+        "pandascore_tournaments",
+        "pandascore_matches",
     ]
-    assert any(question in message.content for message in llm.requests[3].messages)
-    assert any(source_url in message.content for message in llm.requests[4].messages)
+    assert any(question in message.content for message in llm.requests[2].messages)
+    assert any(source_url in message.content for message in llm.requests[3].messages)
     bot.send_message.assert_any_await(42, "Матч начался в 17:00 по Томску.")
 
 

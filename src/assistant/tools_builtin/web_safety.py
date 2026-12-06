@@ -6,7 +6,7 @@ from typing import Literal
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from assistant.core.security import normalize_text
-from assistant.liquipedia import DOTA2_TOOLS
+from assistant.pandascore import DOTA2_TOOLS
 
 WebProfile = Literal["protected", "adult"]
 WEB_TOOLS = frozenset({"web_search", "web_read", "marketplace_search"})
