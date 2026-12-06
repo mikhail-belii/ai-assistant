@@ -12,7 +12,7 @@ from assistant.config import Settings
 from assistant.core.contracts import Decision, RiskLevel, RunFinished, Task, ToolCall
 from assistant.github import GitHubClient, GitHubError, github_intent
 from assistant.github_repositories import GITHUB_REPOSITORIES_DB, GitHubRepositoryStore
-from assistant.testing import FakeLLMClient, reply_text, reply_tool_calls
+from assistant.testing import FakeLLMClient, ScriptedApprovalHandler, reply_text, reply_tool_calls
 
 _TOKEN = SecretStr("github_pat_test")
 _OWNER = "test-user"
@@ -193,6 +193,102 @@ def test_github_intent_recognizes_terms_without_integration_name(prompt: str) ->
 )
 def test_github_intent_preserves_other_requests(prompt: str) -> None:
     assert not github_intent(prompt)
+
+
+@pytest.mark.parametrize(
+    "prompt",
+    [
+        "Подтверждаю публикацию ревью",
+        "Продолжай",
+        "Слей",
+        "Опубликуй ревью",
+        "Да",
+        "Ок",
+    ],
+)
+def test_github_followup_recognizes_confirmations(prompt: str) -> None:
+    assert github_intent(prompt, followup=True)
+    assert not github_intent(prompt)
+
+
+@pytest.mark.parametrize("prompt", ["Расскажи анекдот", "Покажи календарь на завтра"])
+def test_github_followup_preserves_other_requests(prompt: str) -> None:
+    assert not github_intent(prompt, followup=True)
+
+
+async def test_github_confirmation_followup_keeps_private_history(tmp_path: Path) -> None:
+    first_prompt = f"Сделай ревью PR в {_OWNER}/{_REPO}"
+    llm = FakeLLMClient([reply_text("Ревью готово."), reply_text("Публикую ревью.")])
+    seen: list[Task] = []
+
+    class Approval:
+        async def request(self, task: Task, call: ToolCall, risk: RiskLevel) -> Decision:
+            assert task.private_integration == "github"
+            seen.append(task)
+            return Decision.approve()
+
+    runtime = await build_runtime(
+        Settings.load(None, workdir=tmp_path, data_dir=tmp_path, memory_enabled=False),
+        Plugins(
+            llm=llm,
+            github=GitHubClient(_TOKEN, (f"{_OWNER}/{_REPO}",)),
+            owner_approval=Approval(),
+        ),
+    )
+    async with runtime:
+        first = await runtime.submit(Task(text=first_prompt))
+        await first.result()
+        second = await runtime.submit(Task(text="Подтверждаю публикацию ревью"))
+        second_result = await second.result()
+
+    assert first.task.private_integration == "github"
+    assert second.task.private_integration == "github"
+    assert isinstance(second_result, RunFinished)
+    assert [task.private_integration for task in seen] == ["github", "github"]
+    assert all(spec.name.startswith("github_") for spec in llm.requests[1].tools)
+    assert any(
+        message.role == "user" and message.content == first_prompt
+        for message in llm.requests[1].messages
+    )
+    assert any(
+        message.role == "assistant" and message.content == "Ревью готово."
+        for message in llm.requests[1].messages
+    )
+
+
+@pytest.mark.parametrize("prompt", ["Подтверждаю публикацию ревью", "да", "Продолжай"])
+async def test_github_confirmation_without_private_history_stays_general(
+    tmp_path: Path, prompt: str
+) -> None:
+    llm = FakeLLMClient([reply_text("Хорошо.")])
+    runtime = await build_runtime(
+        Settings.load(None, workdir=tmp_path, data_dir=tmp_path, memory_enabled=False),
+        Plugins(llm=llm),
+    )
+    async with runtime:
+        handle = await runtime.submit(Task(text=prompt))
+        assert handle.task.private_integration is None
+        result = await handle.result()
+
+    assert isinstance(result, RunFinished)
+
+
+async def test_unrelated_message_after_github_task_stays_general(tmp_path: Path) -> None:
+    llm = FakeLLMClient([reply_text("Ревью готово."), reply_text("Анекдот.")])
+    runtime = await build_runtime(
+        Settings.load(None, workdir=tmp_path, data_dir=tmp_path, memory_enabled=False),
+        Plugins(
+            llm=llm,
+            github=GitHubClient(_TOKEN, (f"{_OWNER}/{_REPO}",)),
+            owner_approval=ScriptedApprovalHandler([Decision.approve()]),
+        ),
+    )
+    async with runtime:
+        first = await runtime.submit(Task(text=f"Сделай ревью PR в {_OWNER}/{_REPO}"))
+        await first.result()
+        second = await runtime.submit(Task(text="Расскажи анекдот"))
+        assert second.task.private_integration is None
+        await second.result()
 
 
 @pytest.mark.parametrize(

@@ -7,7 +7,7 @@
 | Файл | Ключевые сущности | Назначение |
 |---|---|---|
 | `messages.py` | `Role`, `Message`, `ToolCall`, `Usage`, `GenerationSettings`, `LLMResponse` | сообщения диалога, использование токенов |
-| `tasks.py` | `Task`, `TaskSource` (`owner`/`autonomous`), `Budget` | задача, лимиты и признак приватного календарного поручения |
+| `tasks.py` | `Task`, `TaskSource` (`owner`/`autonomous`), `Budget` | задача, лимиты и признаки приватных поручений календаря и GitHub |
 | `tools.py` | `Tool`, `ToolSpec`, `ToolResult`, `ToolContext`, `ToolError`, `RiskLevel` (SAFE/WRITE/DANGEROUS), `ToolProvider` | контракт инструмента |
 | `events.py` | `AgentEvent` (union с discriminator `type`), `EventSink`, `AGENT_EVENT_ADAPTER` | все события запуска |
 | `llm.py` | `LLMClient` (Protocol), `LLMError` | контракт LLM-клиента |
@@ -168,7 +168,9 @@
 `GitHubClient` обращается к GitHub MCP, проверяет репозиторий по локальному
 списку и сводит ответ к данным, нужным для задачи. Для записей отдельно хранит
 результат issue, PR или опубликованного ревью в рамках задачи, чтобы повтор
-того же вызова не создавал дубликат.
+того же вызова не создавал дубликат. `github_intent(..., followup=True)`
+распознаёт подтверждения и продолжения, чтобы ответ на приватный запрос остался
+в том же режиме и получил временную историю.
 
 ## github_repositories.py
 

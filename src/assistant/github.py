@@ -68,18 +68,30 @@ _GITHUB_INTENT = re.compile(
     r"|\b(?:влей|залей|подлей|слей)\s+(?:изменения\s+)?в\s+(?:main|master|develop)\b",
     re.IGNORECASE,
 )
+_GITHUB_FOLLOWUP = re.compile(
+    r"(?:\b(?:подтвержда\w*|подтвержд\w*|одобр\w*|соглас\w*|разреша\w*|"
+    r"продолж\w*|публику\w*|опублику\w*|публикац\w*|слива\w*|слияни\w*|"
+    r"слей|слить|м[её]рдж\w*|выполня\w*|выполни\w*|запуска\w*|запусти\w*|"
+    r"приступа\w*|делай|ревью)\b"
+    r"|^(?:да|ок|окей|хорошо|верно|точно|ага|угу)[.!]?$)",
+    re.IGNORECASE,
+)
 
 
 def explicit_github_question(text: str) -> str | None:
     return explicit_question(text, "/github")
 
 
-def github_intent(text: str) -> bool:
+def github_intent(text: str, *, followup: bool = False) -> bool:
     text = text.strip()
     skill = skill_request(text)
     if skill is not None:
         return _GITHUB_INTENT.search(skill[1]) is not None
-    return not text.startswith("/") and _GITHUB_INTENT.search(text) is not None
+    if text.startswith("/"):
+        return False
+    if _GITHUB_INTENT.search(text) is not None:
+        return True
+    return followup and _GITHUB_FOLLOWUP.search(text) is not None
 
 
 def owner_name(value: str) -> str:

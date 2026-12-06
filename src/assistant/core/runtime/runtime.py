@@ -252,6 +252,15 @@ class AgentRuntime:
             )
         ):
             task = task.model_copy(update={"private_calendar": True})
+        elif (
+            task.source == "owner"
+            and task.private_integration is None
+            and github_intent(
+                task.text,
+                followup=self._recent_private(task.session_id, "github") is not None,
+            )
+        ):
+            task = task.model_copy(update={"private_github": True})
         job = _Job(task=task, handle=TaskHandle(task, self))
         queue = self._owner_queue if task.source == "owner" else self._autonomous_queue
         queue.append(job)
