@@ -141,11 +141,6 @@ CONFIG_SETTINGS: dict[str, ConfigSetting] = {
         "str",
         help="например Asia/Tomsk",
     ),
-    "dota2_user_agent": ConfigSetting(
-        "dota2_user_agent",
-        "Контактный User-Agent для Liquipedia",
-        "str",
-    ),
 }
 
 

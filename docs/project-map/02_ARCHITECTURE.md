@@ -52,10 +52,10 @@ pydantic-моделей внутри `contracts/`), что позволяет п
   `GitHubRepositoryStore` в локальной SQLite. Создание ограничено настроенным
   владельцем. Отдельный инструмент CI публикует только шаблон
   `github_workflows.py` в новой ветке.
-- **LiquipediaClient** (`liquipedia.py`) — подключает локальный процесс
-  `liquipedia-dota2-mcp` через stdio. Инструменты Dota 2 доступны после
-  настройки, используют общий фильтр веб-источников и получают данные
-  через один процесс на рантайм.
+- **PandaScoreClient** (`pandascore.py`) — подключает `sportsdata-mcp` через
+  stdio. Каждый запрос Dota 2 использует отдельный процесс с группой PandaScore.
+  Инструменты обрабатывают ограниченное число страниц и применяют общий
+  фильтр веб-источников.
 - **Поиск товаров** (`tools_builtin/marketplace.py`) — отбирает карточки
   Wildberries, Ozon и Яндекс Маркета из веб-поиска и читает их разметку
   через общий загрузчик публичных страниц. Экземпляр инструмента хранит паузы
@@ -121,7 +121,7 @@ flowchart TB
         GC["GoogleCalendar<br/>OAuth и REST-клиент"]
         GH["GitHubClient<br/>список разрешённых репозиториев"]
         GHREPOS["GitHubRepositoryStore<br/>SQLite"]
-        DOTA["LiquipediaClient<br/>локальный процесс MCP"]
+        DOTA["PandaScoreClient<br/>sportsdata-mcp stdio"]
     end
 
     subgraph Out["Внешний мир"]
@@ -132,7 +132,7 @@ flowchart TB
         TGAPI["Telegram Bot API"]
         GCAPI["Google Calendar API"]
         GHMCP["GitHub MCP"]
-        LIQ["Liquipedia MediaWiki API"]
+        PANDA["PandaScore API"]
     end
 
     CLI -->|"Task"| RT
@@ -154,7 +154,7 @@ flowchart TB
     GH --> GHREPOS
     GH -->|"MCP Streamable HTTP"| GHMCP
     TB --> DOTA
-    DOTA --> LIQ
+    DOTA --> PANDA
     CLI -->|"подключение через /calendar"| GC
     RT -->|"приватные поручения"| GC_CTX["Временный контекст календаря"]
     REM --> CLI

@@ -42,7 +42,6 @@ from assistant.integration_privacy import IntegrationModel, PrivateHistory
 from assistant.observability.context import bind_task_context
 
 if TYPE_CHECKING:
-    from assistant.liquipedia import LiquipediaClient
     from assistant.observability import Observability
     from assistant.reminders import ReminderService
     from assistant.tools_builtin.calendar import CalendarConnection
@@ -106,14 +105,12 @@ class AgentRuntime:
         observability: Observability | None = None,
         reminders: ReminderService | None = None,
         calendar: CalendarConnection | None = None,
-        liquipedia: LiquipediaClient | None = None,
     ) -> None:
         self._agent = agent
         self._models = models
         self._observability = observability
         self._reminders = reminders
         self.calendar = calendar
-        self._liquipedia = liquipedia
         self._private_history: dict[tuple[str, PrivateIntegration], PrivateHistory] = {}
         self._sessions = sessions
         self._sinks = list(sinks)
@@ -205,8 +202,6 @@ class AgentRuntime:
             self._worker = None
         if self._reminders is not None:
             await self._reminders.stop()
-        if self._liquipedia is not None:
-            await self._liquipedia.close()
         for callback in self._stop_callbacks:
             try:
                 await callback()

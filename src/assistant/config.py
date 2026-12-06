@@ -67,7 +67,7 @@ class Settings(BaseSettings):
     github_code_write_enabled: bool = False
     github_repository_creation_owner: str | None = None
     github_workflow_write_enabled: bool = False
-    dota2_user_agent: str = ""
+    pandascore_token: SecretStr | None = None
     env_file_path: Path | None = None
 
     workdir: Path = Path(".")

@@ -6,6 +6,7 @@ import json
 import os
 import re
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any, Protocol, cast
 
 from jsonschema import Draft202012Validator, SchemaError
@@ -41,7 +42,7 @@ class McpStdioToolProvider:
         tools: list[Tool[Any]] = []
         exposed_names: set[str] = set()
         for server in self._servers:
-            async with _McpSession(server) as session:
+            async with StdioMcpSession(server) as session:
                 cursor: str | None = None
                 seen_cursors: set[str] = set()
                 while True:
@@ -74,20 +75,32 @@ class McpStdioToolProvider:
         return tools
 
 
-class _McpSession:
-    def __init__(self, server: StdioMcpServer) -> None:
+class StdioMcpSession:
+    def __init__(
+        self,
+        server: StdioMcpServer,
+        *,
+        cwd: Path | None = None,
+        limit: int = 64 * 1024,
+        quiet: bool = False,
+    ) -> None:
         self.server = server
+        self._cwd = cwd
+        self._limit = limit
+        self._quiet = quiet
         self.process: asyncio.subprocess.Process | None = None
         self._id = 0
 
-    async def __aenter__(self) -> _McpSession:
+    async def __aenter__(self) -> StdioMcpSession:
         try:
             self.process = await asyncio.create_subprocess_exec(
                 self.server.command,
                 *self.server.args,
+                cwd=self._cwd,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
-                stderr=None,
+                stderr=asyncio.subprocess.DEVNULL if self._quiet else None,
+                limit=self._limit,
                 env={
                     key: os.environ[key]
                     for key in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP")
@@ -220,7 +233,7 @@ class _RemoteTool(Tool[Any]):
             self._validator.validate(payload)
         except Exception as exc:
             return ToolResult.error(f"Invalid arguments for '{self.name}': {exc}")
-        async with _McpSession(self._server) as session:
+        async with StdioMcpSession(self._server) as session:
             result = await session.request(
                 "tools/call", {"name": self._remote_name, "arguments": payload}
             )
