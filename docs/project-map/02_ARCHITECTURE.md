@@ -52,10 +52,10 @@ pydantic-моделей внутри `contracts/`), что позволяет п
   `GitHubRepositoryStore` в локальной SQLite. Создание ограничено настроенным
   владельцем. Отдельный инструмент CI публикует только шаблон
   `github_workflows.py` в новой ветке.
-- **PandaScoreClient** (`pandascore.py`) — подключает `sportsdata-mcp` через
-  stdio. Каждый запрос Dota 2 использует отдельный процесс с группой PandaScore.
-  Инструменты обрабатывают ограниченное число страниц и применяют общий
-  фильтр веб-источников.
+- **EspnClient** (`espn.py`) — подключает `sportsdata-mcp` через stdio.
+  Каждый запрос расписания или таблицы ESPN использует отдельный процесс с
+  группой `espn.scores`. Инструменты ограничивают период и поля ответа и
+  применяют общий фильтр веб-источников.
 - **Поиск товаров** (`tools_builtin/marketplace.py`) — отбирает карточки
   Wildberries, Ozon и Яндекс Маркета из веб-поиска и читает их разметку
   через общий загрузчик публичных страниц. Экземпляр инструмента хранит паузы
@@ -121,7 +121,7 @@ flowchart TB
         GC["GoogleCalendar<br/>OAuth и REST-клиент"]
         GH["GitHubClient<br/>список разрешённых репозиториев"]
         GHREPOS["GitHubRepositoryStore<br/>SQLite"]
-        DOTA["PandaScoreClient<br/>sportsdata-mcp stdio"]
+        SPORTS["EspnClient<br/>sportsdata-mcp stdio"]
     end
 
     subgraph Out["Внешний мир"]
@@ -132,7 +132,7 @@ flowchart TB
         TGAPI["Telegram Bot API"]
         GCAPI["Google Calendar API"]
         GHMCP["GitHub MCP"]
-        PANDA["PandaScore API"]
+        ESPN["Публичные данные ESPN"]
     end
 
     CLI -->|"Task"| RT
@@ -153,8 +153,8 @@ flowchart TB
     TB --> GH
     GH --> GHREPOS
     GH -->|"MCP Streamable HTTP"| GHMCP
-    TB --> DOTA
-    DOTA --> PANDA
+    TB --> SPORTS
+    SPORTS --> ESPN
     CLI -->|"подключение через /calendar"| GC
     RT -->|"приватные поручения"| GC_CTX["Временный контекст календаря"]
     REM --> CLI

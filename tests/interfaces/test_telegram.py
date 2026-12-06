@@ -21,12 +21,12 @@ from assistant.core.models import (
     generate_secret_key,
 )
 from assistant.core.tools import StaticToolProvider
+from assistant.espn import EspnClient
 from assistant.harness import InMemorySessionStore
 from assistant.harness.session_index import SessionIndex
 from assistant.interfaces.cli import CLI_SESSION_ID, ConsoleRenderer, console_loop
 from assistant.interfaces.commands import ChatState
 from assistant.interfaces.telegram import TelegramInterface
-from assistant.pandascore import PandaScoreClient
 from assistant.testing import DangerousEchoTool, FakeLLMClient, call, reply_text, reply_tool_calls
 from assistant.tools_builtin import marketplace, web
 from assistant.tools_builtin.marketplace_pages import article_url, store_search_url
@@ -60,27 +60,39 @@ async def test_cli_task_completes_while_telegram_connects_and_after_failure(tmp_
         assert isinstance(result, RunFinished) and result.answer == "second"
 
 
-async def test_dota2_tournament_in_cli_and_schedule_followup_in_telegram(tmp_path: Path) -> None:
-    title = "ESL One Bangkok 2024"
-    source_url = "https://www.pandascore.co/"
-    client = Mock(spec=PandaScoreClient)
-    client.collect = AsyncMock(
-        side_effect=[
-            ([{"name": title, "prizepool": "$1,000,000"}], False),
-            ([{"name": "Матч", "begin_at": "2024-12-15T10:00:00Z", "status": "finished"}], False),
-        ]
+async def test_espn_standings_in_cli_and_schedule_followup_in_telegram(tmp_path: Path) -> None:
+    source_url = "https://www.espn.com/"
+    client = Mock(spec=EspnClient)
+    client.fetch = AsyncMock(
+        return_value={"standings": {"entries": [{"team": {"displayName": "Arsenal"}}]}}
+    )
+    client.scoreboards = AsyncMock(
+        return_value=(
+            [
+                {
+                    "events": [
+                        {
+                            "name": "Arsenal - Everton",
+                            "date": "2024-12-15T10:00:00Z",
+                            "status": {"type": {"state": "post", "name": "STATUS_FINAL"}},
+                        }
+                    ]
+                }
+            ],
+            False,
+        )
     )
     llm = FakeLLMClient(
         [
-            reply_tool_calls(call("list_dota2_tournaments", tournament=title)),
-            reply_text("Призовой фонд ESL One Bangkok — $1 000 000."),
+            reply_tool_calls(call("get_sports_standings", sport="soccer", league="eng.1")),
+            reply_text("В таблице АПЛ есть Arsenal."),
             reply_tool_calls(
                 call(
-                    "list_dota2_matches",
-                    tournament=title,
+                    "list_sports_events",
+                    sport="soccer",
+                    league="eng.1",
                     status="finished",
-                    start="2024-12-15T00:00:00Z",
-                    end="2024-12-16T00:00:00Z",
+                    start_date="2024-12-15",
                 )
             ),
             reply_text("Матч начался в 17:00 по Томску."),
@@ -88,24 +100,24 @@ async def test_dota2_tournament_in_cli_and_schedule_followup_in_telegram(tmp_pat
     )
     runtime = await build_runtime(
         Settings.load(None, workdir=tmp_path, memory_enabled=False),
-        Plugins(llm=llm, pandascore=client),
+        Plugins(llm=llm, espn=client),
     )
     bot = Mock(spec=Bot, send_message=AsyncMock())
     telegram = TelegramInterface(bot, owner_id=42, console_approval=Mock())
-    question = "Расскажи о турнире Dota 2 ESL One Bangkok 2024"
+    question = "Покажи таблицу АПЛ"
     async with runtime:
         handle = await runtime.submit(Task(text=question, session_id=CLI_SESSION_ID))
         await handle.result()
         handler = telegram._message_handler(  # pyright: ignore[reportPrivateUsage]
             runtime, ChatState(session_id=CLI_SESSION_ID)
         )
-        incoming = Mock(spec=Message, chat=Mock(id=42), text="А когда был матч этого турнира?")
+        incoming = Mock(
+            spec=Message, chat=Mock(id=42), text="А во сколько матч Arsenal 15 декабря?"
+        )
         await handler(incoming)
 
-    assert [entry.args[0] for entry in client.collect.await_args_list] == [
-        "pandascore_tournaments",
-        "pandascore_matches",
-    ]
+    client.fetch.assert_awaited_once_with("espn_standings", {"sport": "soccer", "league": "eng.1"})
+    assert client.scoreboards.await_count == 1
     assert any(question in message.content for message in llm.requests[2].messages)
     assert any(source_url in message.content for message in llm.requests[3].messages)
     bot.send_message.assert_any_await(42, "Матч начался в 17:00 по Томску.")

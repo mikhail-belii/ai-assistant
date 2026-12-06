@@ -6,7 +6,7 @@ from typing import Literal
 from urllib.parse import parse_qsl, unquote, urlsplit
 
 from assistant.core.security import normalize_text
-from assistant.pandascore import DOTA2_TOOLS
+from assistant.espn import SPORTS_TOOLS
 
 WebProfile = Literal["protected", "adult"]
 WEB_TOOLS = frozenset({"web_search", "web_read", "marketplace_search"})
@@ -142,7 +142,7 @@ class WebSafetyPolicy:
         )
 
     def filter_answer(self, answer: str, used_tools: set[str]) -> str:
-        if not (WEB_TOOLS | DOTA2_TOOLS).intersection(used_tools):
+        if not (WEB_TOOLS | SPORTS_TOOLS).intersection(used_tools):
             return answer
         lines = answer.splitlines()
         cleaned = [self.clean_text(line) for line in lines]

@@ -23,7 +23,7 @@
 | Напоминания и каналы доставки | `src/assistant/reminders.py`, `src/assistant/tools_builtin/reminders.py` | `core.runtime`, `app.bootstrap`, `interfaces.cli`, `Task.interface` |
 | Google Calendar | `src/assistant/google_calendar.py`, `src/assistant/tools_builtin/calendar.py` | `app.bootstrap`, `interfaces.google_calendar_auth`, `interfaces.approval_prompt` |
 | GitHub | `src/assistant/github.py`, `src/assistant/tools_builtin/github.py` | `app.bootstrap`, `integration_privacy.py`, `interfaces.commands`, `interfaces.approval_prompt` |
-| Расписание и турниры Dota 2 | `src/assistant/pandascore.py`, `src/assistant/tools_builtin/dota2.py` | `app.bootstrap`, `core.tools.mcp_stdio`, `tools_builtin.web_safety` |
+| Спортивное расписание и таблицы | `src/assistant/espn.py`, `src/assistant/tools_builtin/sports.py` | `app.bootstrap`, `core.tools.mcp_stdio`, `tools_builtin.web_safety` |
 | Контекст/системный промпт/пересказ | `src/assistant/core/context/{manager,contributors,summarizer,tokens}.py` | `core.contracts.context`, `skills.catalog`, `memory.store` |
 | Модели и провайдеры | `src/assistant/core/models/{profiles,registry,stores,secrets,validation,embedders}.py`, `models.toml` | `core.llm`, `config` |
 | LLM-адаптер (API) | `src/assistant/core/llm/openai_compatible.py` | `core.contracts.llm`, `core.contracts.messages`, `observability.context` |

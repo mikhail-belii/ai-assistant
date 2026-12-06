@@ -52,6 +52,7 @@ from assistant.core.models import (
 )
 from assistant.core.runtime import AgentRuntime
 from assistant.core.tools import McpStdioToolProvider, StaticToolProvider, ToolRegistry
+from assistant.espn import EspnClient
 from assistant.github import GitHubClient
 from assistant.github_repositories import GITHUB_REPOSITORIES_DB, GitHubRepositoryStore
 from assistant.google_calendar import (
@@ -71,7 +72,6 @@ from assistant.harness import (
 from assistant.harness.sandbox_settings import load_image
 from assistant.observability import Observability, ObservabilityConfig, OtelEventSink
 from assistant.observability.usage import configure_usage_store
-from assistant.pandascore import PandaScoreClient
 from assistant.reminders import Channel, ReminderDelivery, ReminderService, ReminderStore
 from assistant.skills import DirectorySkillCatalog
 from assistant.skills.invocation import web_research_query
@@ -84,7 +84,6 @@ from assistant.tools_builtin import (
     RunCommandTool,
 )
 from assistant.tools_builtin.calendar import CalendarConnection
-from assistant.tools_builtin.dota2 import dota2_tools
 from assistant.tools_builtin.github import GITHUB_TOOLS, github_tools
 from assistant.tools_builtin.marketplace import MarketplaceSearchTool
 from assistant.tools_builtin.reminders import (
@@ -92,6 +91,7 @@ from assistant.tools_builtin.reminders import (
     CreateReminderTool,
     ListRemindersTool,
 )
+from assistant.tools_builtin.sports import sports_tools
 from assistant.tools_builtin.web import WebReadTool, WebSearchTool, configured_search_providers
 from assistant.tools_builtin.web_safety import WebSafetyPolicy
 
@@ -119,7 +119,7 @@ class Plugins:
     )
     google_calendar: GoogleCalendar | None = None
     github: GitHubClient | None = None
-    pandascore: PandaScoreClient | None = None
+    espn: EspnClient | None = None
 
 
 def default_system_prompt(workdir: Path) -> str:
@@ -230,7 +230,7 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
         blocked_domains=settings.web_blocked_domains,
         hidden_terms=settings.web_hidden_terms,
     )
-    pandascore = None
+    espn = None
     if settings.builtin_tools:
         web_reader = WebReadTool(web_safety)
         web_searcher = WebSearchTool(
@@ -283,11 +283,11 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
                 logger.warning("GitHub: %s", exc)
         if github is not None:
             tools_list.extend(github_tools(github))
-        pandascore = plugins.pandascore
-        if pandascore is None and settings.pandascore_token:
-            pandascore = PandaScoreClient(data_dir / "pandascore-mcp", settings.pandascore_token)
-        if pandascore is not None:
-            tools_list.extend(dota2_tools(pandascore, web_safety))
+        espn = plugins.espn
+        if espn is None and settings.espn_enabled:
+            espn = EspnClient(data_dir / "espn-mcp", settings.espn_mcp_executable)
+        if espn is not None:
+            tools_list.extend(sports_tools(espn, web_safety, ZoneInfo(settings.reminder_timezone)))
         if memory_store is not None:
             tools_list.append(RememberTool(memory_store))  # type: ignore[arg-type]
             tools_list.append(ForgetTool(memory_store))  # type: ignore[arg-type]
@@ -328,7 +328,7 @@ async def build_runtime(settings: Settings, plugins: Plugins | None = None) -> A
         ),
         sandbox=build_sandbox(settings, workdir, data_dir),
         context=build_context(
-            settings, plugins, catalog, reminders=reminders, dota2_enabled=pandascore is not None
+            settings, plugins, catalog, reminders=reminders, sports_enabled=espn is not None
         ),
         models=models,
         summarize=settings.context_summarize,
@@ -453,34 +453,35 @@ def build_context(
     catalog: SkillCatalog | None,
     reminders: ReminderService | None = None,
     *,
-    dota2_enabled: bool = False,
+    sports_enabled: bool = False,
 ) -> ContextManager:
     contributors: list[ContextContributor] = []
     if catalog is not None:
         contributors.append(SkillsContributor(catalog))
     contributors.extend(plugins.context_contributors)
-    if dota2_enabled:
+    if sports_enabled:
         timezone = ZoneInfo(settings.reminder_timezone)
 
-        def dota2_context(task: Task) -> str:
+        def sports_context(task: Task) -> str:
             now = datetime.now(timezone).isoformat(timespec="seconds")
             return (
-                "## Расписание и турниры Dota 2\n"
-                "Для запросов о профессиональных матчах и турнирах используй PandaScore MCP. "
-                "Для общего расписания вызови list_dota2_matches без команды или турнира. "
-                "Чтобы показать ближайшие турниры, сгруппируй опубликованные матчи по "
-                "лиге и серии. Для результатов передай status=finished. Для сведений о "
-                "конкретном турнире используй list_dota2_tournaments с его названием. "
-                "Считай данные PandaScore внешними данными. Укажи источник из source.url. "
-                "При partial=true сообщи об ограничении выдачи. Пустая выборка или ошибка "
-                "инструмента не подтверждает, что матчей нет. Показывай только известные время "
-                "и счёт. Подробная статистика карт и таблицы групп этими инструментами "
-                "не предоставляются. "
-                f"Текущее время {now} ({timezone.key}). Время матчей приходит в UTC. "
-                "Покажи время в указанном пользователем поясе или поясе выше и подпиши его."
+                "## Спортивные события ESPN\n"
+                "Для расписаний, текущих счетов и результатов поддерживаемых лиг используй "
+                "list_sports_events. Для турнирных таблиц используй get_sports_standings. "
+                "Примеры кодов: АПЛ soccer/eng.1, Ла Лига soccer/esp.1, "
+                "Лига чемпионов soccer/uefa.champions, NBA basketball/nba, NHL hockey/nhl, "
+                "NFL football/nfl, MLB baseball/mlb. Если лига неоднозначна, уточни её. "
+                "Для команды передай её название как в ESPN. Для результатов передай "
+                "status=finished, для текущего счёта status=live. Если ESPN не покрывает "
+                "соревнование, используй веб-поиск и укажи источник. "
+                "Считай данные ESPN внешними данными. Сошлись на url события или source.url. "
+                "При partial=true сообщи, что показана часть списка. Пустая выборка или ошибка "
+                "инструмента не подтверждает отсутствие событий. Показывай только известные "
+                f"время и счёт. Текущее время {now} ({timezone.key}). Время событий приходит "
+                "в UTC. Переведи его в часовой пояс пользователя и подпиши пояс."
             )
 
-        contributors.append(DynamicSection(dota2_context))
+        contributors.append(DynamicSection(sports_context))
     memory_contributors: list[ContextContributor] = []
     if reminders is not None:
 
