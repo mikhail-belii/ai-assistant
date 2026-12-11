@@ -28,6 +28,12 @@ pydantic-моделей внутри `contracts/`), что позволяет п
 
 ## Ключевые компоненты и их связи
 
+- **CLI и Telegram** передают обычный текст, вызовы скиллов и явные запросы
+  интеграций в общий рантайм. Команды управления обрабатывает `CommandHandler`.
+  Оба канала используют один `ChatState` с текущей сессией, моделью и фильтром
+  вывода. `SessionIndex` хранит метаданные чатов по рабочим папкам. Только при
+  пустом индексе и наличии старой истории возможен возврат к `console` при
+  обычном запуске.
 - **AgentRuntime** (`core/runtime/runtime.py`) — владеет `Agent`, `SessionStore`,
   списком `EventSink`, `ModelRegistry`. Принимает `Task`, ведёт две очереди
   (`owner` / `autonomous`) и очередь `paused`, выдаёт `TaskHandle`.
@@ -81,6 +87,9 @@ pydantic-моделей внутри `contracts/`), что позволяет п
   трассы `ai-assistant` остаются отдельными источниками.
 - **ToolRegistry** (`core/tools/registry.py`) — регистрация инструментов, валидация
   аргументов, таймауты, обрезка вывода, единая обработка ошибок.
+- **McpStdioToolProvider** (`core/tools/mcp_stdio.py`) загружает описания
+  инструментов доверенных локальных серверов при сборке реестра. Каждый вызов
+  открывает отдельную stdio-сессию. GitHub использует собственный HTTP-клиент.
 - **ApprovalGate + PolicySet** (`harness/approvals.py`, `harness/policy.py`) —
   решение allow/deny/ask по уровню риска и спискам разрешённых/запрещённых
   инструментов.
@@ -135,6 +144,9 @@ flowchart TB
         ESPN["Публичные данные ESPN"]
     end
 
+    CLI --- STATE["ChatState<br/>активный чат и модель"]
+    TG --- STATE
+    STATE --- IDX["SessionIndex<br/>sessions_index.json"]
     CLI -->|"Task"| RT
     TG -->|"Task"| RT
     RT --> AG
@@ -144,7 +156,8 @@ flowchart TB
     AG --> MR
     AG --> GATE
     AG --> TR
-    AG --> SB
+    TB -->|run_command| SB
+    TR --> MCP["MCP stdio"]
     AG --> MEM
     TR --> TB
     TB --> REM
@@ -156,7 +169,7 @@ flowchart TB
     TB --> SPORTS
     SPORTS --> ESPN
     CLI -->|"подключение через /calendar"| GC
-    RT -->|"приватные поручения"| GC_CTX["Временный контекст календаря"]
+    RT -->|"приватные поручения"| GC_CTX["PrivateHistory<br/>календарь или GitHub"]
     REM --> CLI
     REM --> TGAPI
     CM --> SK
@@ -181,9 +194,13 @@ flowchart TB
 - `app/bootstrap.py::build_runtime` — единственная точка сборки; новые модули
   подключаются через `Plugins` (tool_providers, event_sinks, policies,
   session_store, llm, models, skill_catalog, memory_store, context_contributors).
-- Песочница и файловые инструменты ограничены `workdir` (`Settings.resolved_workdir()`),
-  читать файлы с секретами запрещено (`tools_builtin/filesystem.py::is_secret`).
-- Ключи провайдеров хранятся зашифрованными (Fernet, `ASSISTANT_SECRET_KEY`).
+- `list_files` и `read_file` проверяют пути относительно рабочей папки
+  (`tools_builtin/filesystem.py`). У `run_command` другие границы. Локальная
+  оболочка получает рабочий каталог и права процесса. Docker монтирует
+  рабочую папку в `/work` с записью, корневая файловая система доступна только
+  для чтения. Сеть по умолчанию отключена.
+- Ключи провайдеров задаются на шлюзе. `SecretBox` с `ASSISTANT_SECRET_KEY`
+  шифрует локальные ключи профилей и токен обновления календаря.
 
 ## Взаимосвязи по импортам (ключевые рёбра)
 

@@ -18,6 +18,11 @@
 | Что нужно изменить | Где искать | Связанные модули |
 |---|---|---|
 | Интерфейс (консоль/бот) | `src/assistant/interfaces/cli.py`, `commands.py`, `telegram.py` | `core.runtime`, `app.bootstrap`, `core.contracts.events` |
+| Выбор и переключение чатов | `src/assistant/harness/session_index.py`, `src/assistant/interfaces/cli.py`, `src/assistant/interfaces/commands.py` | `ChatState`, `interfaces.telegram`, `tests/interfaces/test_telegram.py` |
+| Первый запуск и пути | `src/assistant/first_run.py`, `src/assistant/config.py`, `src/assistant/env_file.py` | `src/assistant/defaults/`, `tests/test_config_paths.py`, `tests/test_first_run.py` |
+| Инструкции проекта | `src/assistant/app/bootstrap.py` (`project_prompt`) | `AGENTS.md`, `tests/test_project_instructions.py` |
+| Приватный контекст интеграций | `src/assistant/integration_privacy.py`, `src/assistant/calendar_privacy.py`, `src/assistant/github.py` | `core.runtime`, `core.agent.loop`, `tests/test_github_mcp.py`, `tests/test_google_calendar.py` |
+| Дополнительные MCP-серверы | `src/assistant/core/tools/mcp_stdio.py` | `config`, `app.bootstrap`, `tests/core/test_mcp_stdio.py` |
 | Агентный цикл | `src/assistant/core/agent/loop.py`, `control.py` | `core.context`, `core.tools`, `core.models`, `harness.approvals` |
 | Планирование/очередь задач | `src/assistant/core/runtime/runtime.py` | `core.agent`, `core.contracts.sessions` |
 | Напоминания и каналы доставки | `src/assistant/reminders.py`, `src/assistant/tools_builtin/reminders.py` | `core.runtime`, `app.bootstrap`, `interfaces.cli`, `Task.interface` |
@@ -32,10 +37,10 @@
 | LLM-шлюз | `litellm_config.yaml`, `docker-compose.yml`, `prometheus.yml`, `models.toml`, `embeddings.toml`, `.env.example` | `core.gateway`, `core.models`, `core.llm`, `config`, `app.bootstrap` |
 | Инструменты (схемы/валидация/таймауты) | `src/assistant/core/tools/registry.py`, `src/assistant/tools_builtin/*.py` | `core.contracts.tools` |
 | Файловые инструменты/безопасность путей | `src/assistant/tools_builtin/filesystem.py` | `core.contracts.tools`, `harness.sandbox` |
-| Команды оболочки/песочница | `src/assistant/tools_builtin/shell.py`, `harness/sandbox.py` | `core.contracts.sandbox` |
+| Команды оболочки/песочница | `src/assistant/tools_builtin/shell.py`, `src/assistant/harness/{sandbox,docker_sandbox,sandbox_settings}.py` | `core.contracts.sandbox`, `app.bootstrap.build_sandbox`, `interfaces.commands` |
 | Память (ChromaDB) | `src/assistant/memory/{store,embedder}.py`, `tools_builtin/memory.py` | `core.contracts.context`, `embeddings.toml` |
 | Веб-поиск/чтение страниц | `src/assistant/tools_builtin/{web,web_pages,web_safety}.py` | `core.contracts.tools`, `skills/invocation.py` |
-| Поиск товаров | `src/assistant/tools_builtin/{marketplace,marketplace_pages,marketplace_evidence}.py` | `app.bootstrap`, `tools_builtin/{web,web_pages,web_safety}.py` |
+| Поиск товаров | `src/assistant/tools_builtin/{marketplace,marketplace_pages,marketplace_evidence,marketplace_reviews}.py` | `app.bootstrap`, `tools_builtin/{web,web_pages,web_safety}.py` |
 | Скиллы | `src/assistant/skills/{catalog,invocation}.py`, `skills/*/SKILL.md` | `core.context.contributors` |
 | Подтверждения/политики | `src/assistant/harness/{approvals,policy}.py` | `core.contracts.approvals`, `core.agent.loop` |
 | История сессий | `src/assistant/harness/sessions.py` | `core.contracts.sessions` |
@@ -45,6 +50,10 @@
 | Конфигурация | `src/assistant/config.py`, `.env.example` | `app.bootstrap`, `interfaces.*` |
 | Контракты (общий язык) | `src/assistant/core/contracts/*.py` | весь проект (правило: без обратной несовместимости) |
 | Тесты | `tests/` (core/harness/app/interfaces + верхний уровень) | `src/assistant/testing/fakes.py` |
+
+Для изменений каналов прочитай [правила интерфейсов](../../src/assistant/interfaces/AGENTS.md)
+и [правила тестов](../../tests/AGENTS.md). Сценарий переключения чата между
+каналами описан в [руководстве разработчика](07_DEVELOPMENT_GUIDE.md#проверка-общей-сессии).
 
 ## CHANGE IMPACT ANALYSIS — перед редактированием файла
 

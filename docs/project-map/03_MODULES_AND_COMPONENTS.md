@@ -85,22 +85,30 @@
 | `approvals.py` | `ApprovalGate`, `AutoApprove`, `AutoDeny`, `Verdict` | `evaluate()` → allow/deny/ask; `ask()` → owner/autonomous handler |
 | `policy.py` | `Policy`, `PolicySet` | `approval_required_from` (по умолчанию DANGEROUS), `allowed_tools`, `denied_tools` |
 | `sandbox.py` | `LocalSandbox` | `run()` через `asyncio.create_subprocess_shell`, таймаут, kill tree, обрезка |
-| `docker_sandbox.py` | `DockerSandbox` | `run()` через `docker run` в изолированном контейнере (`--network none`, не-root, read-only, лимиты), таймаут, kill, обрезка |
-| `sandbox_settings.py` | `load_image`, `save_image` | персистентность выбранного образа песочницы в `.assistant/sandbox.json` |
+| `docker_sandbox.py` | `DockerSandbox` | `run()` через `docker run` в изолированном контейнере (по умолчанию без сети, корень только для чтения, /work с записью), таймаут, kill, обрезка |
+| `sandbox_settings.py` | `load_image`, `save_image` | персистентность выбранного образа песочницы в `<data>/sandbox.json` |
 | `sessions.py` | `SqliteSessionStore`, `InMemorySessionStore` | история сообщений |
 | `session_index.py` | `SessionIndex`, `SessionEntry` | индекс сессий по проектам в `sessions_index.json`: рабочий каталог, заголовок, выбранная модель, время |
 | `tracing.py` | `JsonlTracer`, `read_trace`, `EventBroadcaster` | JSONL-трейсы, чтение трейсов, рассылка событий |
+
+## Конфигурация и первый запуск
+
+| Файл | Сущность | Ответственность |
+|---|---|---|
+| `config.py` | `Settings` | выбор .env, разрешение путей к профилям, скиллам и данным |
+| `first_run.py` | `ensure_user_config` | копирование недостающих файлов из defaults и создание .env с мастер-ключом |
+| `env_file.py` | `write_env_values` | атомарная запись настроек, проверка конфликтов с окружением |
 
 ## app — композиция
 
 | Файл | Сущность | Ответственность |
 |---|---|---|
-| `bootstrap.py` | `build_runtime`, `build_context`, `build_model_registry`, `default_system_prompt`, `Plugins`, `_explicit_web_search` | единственная точка сборки рантайма по `Settings` + `Plugins` |
+| `bootstrap.py` | `build_runtime`, `build_context`, `build_model_registry`, `default_system_prompt`, `project_prompt`, `build_sandbox`, `Plugins`, `_explicit_web_search` | единственная точка сборки рантайма по `Settings` + `Plugins` |
 | `asyncio_errors.py` | `install_transport_reset_filter`, `is_ignorable_connection_reset` | понижает до `debug` шум `WinError 10054` при закрытии сокета в `_call_connection_lost`; остальные ошибки loop остаются видимыми |
 
 Порядок сборки в `build_runtime`: каталог скиллов → memory store (если включён и
-есть embedder-профиль) → встроенные инструменты + `load_skill` + плагины →
-`ToolRegistry` → `ModelRegistry` → `Agent` (с `ApprovalGate`, `LocalSandbox`,
+есть embedder-профиль) → встроенные инструменты + `load_skill` + плагины + MCP stdio →
+`ToolRegistry` → `ModelRegistry` → `Agent` (с `ApprovalGate`, `LocalSandbox` или `DockerSandbox`,
 `ContextManager`, `web_safety`) → `SqliteSessionStore` + `JsonlTracer` →
 `AgentRuntime`.
 
@@ -112,18 +120,20 @@
 | Файл | Сущность | Ответственность |
 |---|---|---|
 | `cli.py` | `run_cli`, `console_loop`, `ConsoleRenderer`, `ConsolePrompter`, `ConsoleApprovalHandler`, `main`, `CliOptions`, `parse_cli_args`, `resolve_session` | консоль; флаги `-c/--continue -n/--new -r/--resume -l/--list`; сессии по проекту; при наличии Telegram-токена запускает и бота |
-| `commands.py` | `CommandHandler`, `ChatState`, `Prompter`, `ConfigSetting`, `CONFIG_SETTINGS` | команды `/help /models /model /default /add_provider /remove_provider /check /new /clear /chats /skill /logs /config /usage /show /sandbox /calendar`; `/new` создаёт новую сессию (старая остаётся), `/clear` очищает текущую, `/chats` перечисляет сессии каталога и переключает `ChatState.session_id`; `/config` пишет настройки в `.env` (через `env_file.write_env_values`) и применяет на лету (`sandbox_backend`, `sandbox_image`, `sandbox_network`, `log_level`) |
+| `commands.py` | `CommandHandler`, `ChatState`, `Prompter`, `ConfigSetting`, `CONFIG_SETTINGS` | команды `/help /models /model /default /add_provider /remove_provider /check /new /clear /chats /skill /logs /config /usage /show /sandbox /calendar /github`; `/new` создаёт новую сессию (старая остаётся), `/clear` очищает текущую, `/chats` перечисляет сессии каталога и переключает `ChatState.session_id`; `/config` пишет настройки в `.env` (через `env_file.write_env_values`) и применяет на лету (`sandbox_backend`, `sandbox_image`, `ui_color`, `log_level`) |
 | `display.py` | `OutputCategory`, `OutputFilter`, `parse_switch`, `DEFAULT_HIDDEN` | категории системных выводов; `prompt`/`memory`/`history`/`steps` скрыты по умолчанию, `security` видна (команда `/show`) |
 | `welcome.py` | `render_welcome`, `prompt_text`, `resolve_accent`, `paint`, `supports_color` | приветственный экран: ASCII-баннер, рамка с проектом/моделью/сессией; акцент из `ASSISTANT_UI_COLOR` (имя/HEX/0–255), ASCII-фолбэк |
 | `telegram.py` | `TelegramInterface`, `TelegramPrompter`, `send_text` | бот: обработка сообщений, inline-подтверждения (`approval:` callbacks) |
 | `approval_prompt.py` | `format_approval` | общий текст запроса разрешения для консоли и Telegram |
 | `google_calendar_auth.py` | `authorize_calendar`, `prepare_calendar_settings`, `revoke_calendar` | мастер `/calendar`, импорт Desktop JSON и локальный OAuth |
+| `marketplace_links.py` | `marketplace_links`, `marketplace_link_label` | ссылки на товары для CLI и Telegram |
 | `telegram_smoke.py` | `run`, `main` | проверочный бот (отвечает на `/start`) |
 
 ## tools_builtin — встроенные инструменты
 
 | Инструмент | Файл | Риск | Назначение |
 |---|---|---|---|
+| `load_skill` | `core/context/contributors.py` | SAFE | загрузка полного текста скилла из каталога |
 | `list_files` | `filesystem.py` | SAFE | список файлов, скрывает служебные |
 | `read_file` | `filesystem.py` | SAFE | чтение файлов проекта, запрет доступа к секретам и данным ассистента |
 | `run_command` | `shell.py` | DANGEROUS | команда оболочки в workdir |
@@ -198,7 +208,7 @@ GitHub-клиент объединяет их с неизменяемым нач
 | Файл | Сущность | Ответственность |
 |---|---|---|
 | `catalog.py` | `DirectorySkillCatalog` | сканирование `skills/*/SKILL.md`, парсинг frontmatter, `list_skills`, `load` |
-| `invocation.py` | `skill_request`, `web_research_query` | разбор `/skill <name> <arg>` |
+| `invocation.py` | `skill_request`, `web_research_query` | разбор `/skill <имя> [задача]`, выделение запроса web-research |
 
 ## memory — долговременная память
 
@@ -229,7 +239,7 @@ Phoenix (проект `ai-assistant`).
 | `cost.py` | `response_cost_usd`, `format_cost_usd` | стоимость из заголовка `x-litellm-response-cost` и её формат для интерфейса |
 | `logging.py`, `context.py` | `configure_logging`, `bind_task_context`, `gateway_metadata` | корреляция логов по `task_id` / `trace_id` / `span_id`; метаданные для LiteLLM |
 | `sampling.py`, `redaction.py` | адаптивная выборка, `mask_secrets` | конфиденциальность: тексты не попадают в телеметрию по умолчанию |
-| `usage.py` | `UsageStore` | локальный учёт токенов и стоимости в `.assistant/usage.db` и команда `/usage` |
+| `usage.py` | `UsageStore` | локальный учёт токенов и стоимости в `<data>/usage.db` и команда `/usage` |
 
 ## testing — заглушки для тестов
 
@@ -239,4 +249,9 @@ Phoenix (проект `ai-assistant`).
 
 ## MCP stdio
 
-`core/tools/mcp_stdio.py` provides opt-in local MCP stdio servers through `ASSISTANT_MCP_SERVERS`. `app/bootstrap.py` validates server configuration and adds the provider to the shared `ToolRegistry`, so CLI and Telegram share the same tools. Each list or call launches a server process, initializes the JSON-RPC session, supports `tools/list` cursors, and terminates the child when complete. Tool schemas are preserved; names are prefixed with the server name; server risk defaults to `dangerous`.
+В `core/tools/mcp_stdio.py` описаны настройки `StdioMcpServer`, провайдер
+`McpStdioToolProvider` и сессия `StdioMcpSession`. При сборке общего реестра
+провайдер запрашивает страницы `tools/list` у серверов из `ASSISTANT_MCP_SERVERS`.
+Имена инструментов получают префикс сервера, риск по умолчанию — `dangerous`.
+Для вызова создаётся отдельный дочерний процесс. Клиент проверяет аргументы
+по JSON Schema и завершает процесс после обмена.

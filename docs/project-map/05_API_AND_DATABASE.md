@@ -59,6 +59,14 @@
   `tools_builtin/web_pages.py` (MAX_BYTES=1 МБ, MAX_REDIRECTS=4, media types
   text/html|application/xhtml+xml|text/plain).
 
+### Локальные MCP-серверы
+
+`ASSISTANT_MCP_SERVERS` задаёт JSON-список серверов. `StdioMcpSession`
+запускает команду на хосте и обменивается JSON-RPC через стандартные потоки.
+При сборке реестра выполняется `tools/list`, для исполнения — `tools/call`.
+Применяются схема аргументов и риск сервера (по умолчанию `dangerous`).
+Настройка Docker для `run_command` не изолирует эти процессы.
+
 ### Поиск товаров
 
 - `marketplace_search` использует общих провайдеров веб-поиска с запросом
@@ -183,6 +191,11 @@ CREATE INDEX idx_messages_session ON messages(session_id, id);
 `created` (номера стабильны), а `latest()` — по `updated`, поэтому после
 переключения и перезапуска открывается последний активный чат.
 
+**Приватность заголовков.** CLI и Telegram вызывают `SessionIndex.record`
+до `runtime.submit`. Пока заголовок пуст, туда попадают до 80 символов
+первого поручения, включая возможный запрос к календарю или GitHub.
+Файл индекса существует отдельно от `sessions.db`.
+
 ### 2. `models.db` — пользовательские профили моделей (SQLite)
 
 Реализация: `core/models/stores.py::SqliteProfileStore`.
@@ -217,8 +230,9 @@ CREATE TABLE registry_settings (
 
 ### 4. `traces/<task_id>.jsonl` — трейсы запусков
 
-Реализация: `harness/tracing.py::JsonlTracer`. Каждая строка — JSON одного
-`AgentEvent` (сериализация `AGENT_EVENT_ADAPTER`). Чтение — `read_trace(path)`.
+Реализация: `harness/tracing.py::JsonlTracer`. Для обычных задач `redact_event`
+формирует JSON на каждое событие. По умолчанию содержимое сообщений и аргументы
+скрываются. При наличии добавляются `trace_id` и `span_id`. Чтение — `read_trace(path)`.
 
 ### 5. `reminders.db` — напоминания (SQLite)
 
@@ -234,7 +248,7 @@ CREATE TABLE registry_settings (
 и ключ из мастера импортируются в локальный `.env`.
 
 Результаты приватных задач доступны в памяти для того же профиля модели
-до 15 минут. Общая история и трассировка пропускают эти задачи.
+до 15 минут. Эти события не попадают в общую историю сообщений и JSONL.
 
 ### 7. `usage.db` — локальный учёт токенов и стоимости (SQLite)
 
@@ -260,6 +274,18 @@ CREATE TABLE usage_events (
 устаревшая `cost_source` удаляется. Записи старше
 `ASSISTANT_USAGE_RETENTION_DAYS` удаляются при записи.
 
+### 8. `github_repositories.db` — доступ GitHub (SQLite)
+
+`github_repositories.py::GitHubRepositoryStore` хранит подтверждённые имена
+в таблице `repositories(name TEXT PRIMARY KEY COLLATE NOCASE NOT NULL)`.
+Клиент объединяет их со списком из настроек. Токен хранится отдельно.
+
+### 9. `sandbox.json` — образ Docker
+
+`harness/sandbox_settings.py` сохраняет объект `{"image": "имя:тег"}`.
+`build_sandbox` сначала читает этот файл, затем при отсутствии корректного
+значения использует `Settings.sandbox_image`.
+
 ## Локальная конфигурация
 
 | Файл | Назначение |
@@ -269,15 +295,27 @@ CREATE TABLE usage_events (
 | `models.toml` | профили LLM (`default`, `[models.*]`) |
 | `embeddings.toml` | профили эмбеддингов (`default`, `[embedders.*]`) |
 
-Полный список переменных окружения — в `README.md` (раздел «Переменные
-окружения») и в `config.py::Settings`.
+Настройки определены в `config.py::Settings`. Примеры приведены в [README](../../README.md#переменные-окружения).
 
-## Схема данных (кратко)
+## Сессии и память
+
+Связь индекса JSON с сообщениями SQLite логическая. Внешнего ключа между
+файлами нет. ChromaDB хранит воспоминания отдельно.
 
 ```mermaid
 erDiagram
-    MESSAGES ||--o{ SESSION : "session_id"
-    MODEL_PROFILES ||--o{ REGISTRY_SETTINGS : "default_model"
+    SESSION_INDEX ||..o{ MESSAGES : "session_id"
+    SESSION_INDEX {
+        string id PK
+        string workdir
+        string title
+        string model
+    }
+    MESSAGES {
+        int id PK
+        string session_id
+        string payload
+    }
     CHROMA_MEMORY {
         string id PK
         string document

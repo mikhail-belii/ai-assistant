@@ -7,6 +7,9 @@
 ```mermaid
 flowchart TB
     owner["Интерфейс владельца<br/>консоль, Telegram-бот"] -->|"submit(Task)"| runtime
+    owner --- state["ChatState<br/>общая сессия и модель"]
+    state --- index["SessionIndex<br/>sessions_index.json"]
+    runtime -->|TaskHandle| owner
     scheduler["Автономный режим<br/>(точка расширения, планировщик не реализован)"] -->|"submit(Task, source=autonomous)"| runtime
 
     subgraph core["Ядро и харнесс"]
@@ -19,7 +22,7 @@ flowchart TB
         sandbox["LocalSandbox / DockerSandbox<br/>команды оболочки"]
         sessions["SessionStore<br/>история в SQLite"]
         runtime --> agent
-        runtime --> sessions
+        runtime -->|обычный чат| sessions
         agent --> context
         agent --> models
         agent --> gate
@@ -27,7 +30,7 @@ flowchart TB
         registry --> sandbox
     end
 
-    runtime -->|"события"| sinks["EventSink<br/>JsonlTracer, отчёты, бот"]
+    runtime -->|"события обычных задач"| sinks["EventSink<br/>JsonlTracer, OtelEventSink, плагины"]
     runtime -->|"запуск и остановка"| reminders["ReminderService<br/>расписание в SQLite"]
     runtime -->|"приватный режим"| privateContext["Отдельный временный контекст интеграции"]
     reminders -->|"уведомление"| owner
@@ -40,7 +43,7 @@ flowchart TB
     gateway -->|"OTel-спаны"| collector
     memory -->|эмбеддинги| gateway
     gateway --> llm["LLM-провайдеры<br/>Ollama, DeepSeek, ..."]
-    tools["Инструменты<br/>tools_builtin + MCP"] -->|ToolProvider| registry
+    registry --> tools["Инструменты<br/>tools_builtin + MCP"]
     tools --> calendar["GoogleCalendar<br/>OAuth-токены и REST-клиент"]
     owner -->|"локальная команда /calendar"| calendar
     calendar --> google["Google Calendar API"]
@@ -73,10 +76,22 @@ sequenceDiagram
 
     UI->>RT: submit(Task)
     RT->>UI: TaskHandle
-    RT->>AG: run(task, history, control)
-    AG->>MR: resolve(model) → ResolvedModel
-    AG->>CM: build_system_prompt(base, task)
-    AG->>CM: build_memory_context(task)
+    alt обычная задача
+        RT->>RT: Загрузить историю сессии
+        RT->>AG: run(task, history, control)
+        AG->>MR: resolve(model)
+        AG->>CM: Собрать промпт и отдельный контекст памяти
+    else приватная задача владельца
+        RT->>MR: resolve(model)
+        RT->>RT: Проверить интеграцию, профиль и срок действия буфера
+        RT->>AG: run с временной историей и выбранной моделью
+        AG->>G: Запросить согласие на обработку моделью
+        G-->>AG: Решение владельца
+        break Нет согласия или интеграция недоступна
+            AG-->>RT: Завершить без обращения к модели
+            RT-->>UI: Результат через TaskHandle
+        end
+    end
     loop по шагам (max_steps/tokens)
         AG->>CM: prepare(messages) → summary/compact/truncate/drop
         AG->>LLM: complete(messages, specs, settings) + metadata(task_id, session_id, ...)
@@ -87,17 +102,25 @@ sequenceDiagram
                 G-->>UI: запрос подтверждения
                 UI-->>G: Decision
             end
-            AG->>TR: execute(call, ctx)
-            TR-->>AG: ToolResult
+            alt разрешено
+                AG->>TR: execute(call, ctx)
+                TR-->>AG: ToolResult
+            else отказ
+                AG->>AG: Сформировать результат отказа
+            end
         else без tool_calls
             AG-->>RT: RunFinished
         end
-        AG-->>SK: события (run_started, llm_responded, tool_call_*, ...)
+        AG-->>RT: События шага
+        RT-->>UI: TaskHandle.events()
+        opt обычная задача
+            RT-->>SK: События для подписчиков
+        end
     end
     alt обычная задача
         RT->>RT: sessions.append(new_messages)
     else приватный календарь или GitHub
-        RT->>RT: сохранить временный контекст интеграции и профиля модели
+        RT->>RT: обновить буфер при RunFinished с новыми сообщениями
     end
     RT-->>UI: RunFinished/RunFailed
 ```
@@ -108,12 +131,14 @@ sequenceDiagram
 flowchart LR
     A["remember(text)"] --> B["MemoryItem"]
     B --> C["OpenAICompatibleEmbedder<br/>embed_documents"]
-    C --> D["ChromaMemoryStore.upsert"]
+    C --> D["collection.upsert"]
     D --> E[("chroma_memory/ (ChromaDB)")]
     Q["recall(query)"] --> C2["embed_query"]
+    C2 -->|сбой эмбеддингов| W["Поиск по словам"]
+    W --> G
     C2 --> F["collection.query (cosine)"]
-    F --> G["select_recall_items<br/>threshold + near-max window"]
-    G --> H["«## Что ты помнишь» в промпт"]
+    F --> G["select_recall_items<br/>дедупликация, порог и лимит"]
+    G --> H["Отдельное system-сообщение<br/>перед вопросом владельца"]
 ```
 
 ## 4. Поток веб-поиска
@@ -166,9 +191,12 @@ flowchart TB
 
 ```mermaid
 flowchart BT
-    C["core/contracts"] --> M["core/{agent,runtime,context,models,llm,tools}"]
-    M --> H["harness"]
-    H --> A["app/bootstrap"]
-    A --> I["interfaces"]
-    TB["tools_builtin, memory, skills"] --> M
+    I["interfaces"] --> A["app/bootstrap"]
+    A --> M["core: agent, runtime, context, models, llm, tools"]
+    A --> H["harness"]
+    A --> TB["tools_builtin, memory, skills"]
+    M -->|Agent использует ApprovalGate| H
+    M --> C["core/contracts"]
+    H --> C
+    TB --> C
 ```

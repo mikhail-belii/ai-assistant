@@ -10,6 +10,15 @@ src/assistant/
 ├── config.py             # Settings (pydantic-settings, префикс ASSISTANT_); резолв config_dir/workdir/data_dir
 ├── env_file.py           # write_env_values — атомарная запись настроек в пользовательский .env
 ├── first_run.py          # ensure_user_config — заполнение config_dir при первом запуске
+├── calendar_privacy.py   # распознавание запросов и фильтрация истории
+├── integration_privacy.py # PrivateHistory, явные запросы к интеграциям
+├── google_calendar.py    # OAuth, клиент Google Calendar
+├── github.py             # GitHubClient, маршрутизация запросов
+├── github_mcp.py         # GitHub MCP через Streamable HTTP
+├── github_repositories.py # разрешённые репозитории в SQLite
+├── github_workflows.py   # шаблон CI
+├── espn.py               # клиент sportsdata-mcp
+├── reminders.py          # расписание и доставка напоминаний
 ├── defaults/             # поставляемые models.toml, embeddings.toml, skills/ (в wheel)
 │
 ├── core/                 # ядро (логика агента, без UI)
@@ -55,10 +64,11 @@ src/assistant/
 │   │   └── openai_compatible.py # адаптер OpenAI-совместимого API
 │   └── tools/
 │       ├── __init__.py   # → ToolRegistry, StaticToolProvider, DuplicateToolError
+│       ├── mcp_stdio.py  # конфигурация серверов, JSON-RPC, провайдер инструментов
 │       └── registry.py   # ToolRegistry, StaticToolProvider
 │
 ├── harness/              # «обвязка»: политики, подтверждения, песочница, хранилища, трейсинг
-│   ├── __init__.py       # → ApprovalGate, AutoApprove, AutoDeny, DockerSandbox, Policy, PolicySet, LocalSandbox, SessionStore, JsonlTracer, ...
+│   ├── __init__.py       # → ApprovalGate, AutoApprove, AutoDeny, DockerSandbox, Policy, PolicySet, LocalSandbox, SqliteSessionStore, JsonlTracer, ...
 │   ├── approvals.py      # ApprovalGate, AutoApprove, AutoDeny, Verdict
 │   ├── policy.py         # Policy, PolicySet
 │   ├── sandbox.py        # LocalSandbox — команды оболочки
@@ -70,12 +80,16 @@ src/assistant/
 │
 ├── app/
 │   ├── __init__.py       # → build_runtime, build_context, Plugins, default_system_prompt
+│   ├── asyncio_errors.py # фильтр ошибок транспорта Windows
 │   └── bootstrap.py      # build_runtime — единственная точка сборки рантайма
 │
 ├── interfaces/           # UI: консоль и Telegram
 │   ├── __init__.py       # → ChatState, CommandHandler, Prompter, WizardCancelled
 │   ├── cli.py            # консольный клиент (run_cli, console_loop, main)
 │   ├── commands.py       # CommandHandler — команды /help /models /model /config /show ...
+│   ├── approval_prompt.py # текст подтверждений
+│   ├── google_calendar_auth.py # локальная авторизация календаря
+│   ├── marketplace_links.py # ссылки на карточки для ручной проверки
 │   ├── display.py        # OutputCategory, OutputFilter — категории системных выводов
 │   ├── welcome.py        # приветственный экран: баннер, рамка, цвет, prompt_text
 │   ├── telegram.py       # TelegramInterface — бот, inline-подтверждения
@@ -84,6 +98,14 @@ src/assistant/
 ├── tools_builtin/        # встроенные инструменты агента
 │   ├── __init__.py       # → ListFilesTool, ReadFileTool, RunCommandTool, RememberTool, ForgetTool, ClearAllTool
 │   ├── filesystem.py     # list_files, read_file + защита путей/секретов
+│   ├── calendar.py       # инструменты календаря и CalendarConnection
+│   ├── github.py         # инструменты GitHub
+│   ├── reminders.py      # создание, список и отмена напоминаний
+│   ├── sports.py         # расписание и таблицы ESPN
+│   ├── marketplace.py    # поиск и сравнение товаров
+│   ├── marketplace_pages.py # разбор карточек
+│   ├── marketplace_evidence.py # данные для сравнения и их источники
+│   ├── marketplace_reviews.py # отзывы MPSTATS
 │   ├── shell.py          # run_command (DANGEROUS)
 │   ├── memory.py         # remember, forget, clear_all
 │   ├── web.py            # web_search, web_read, поисковые провайдеры и кэш
@@ -105,6 +127,7 @@ src/assistant/
 │   ├── attributes.py     # атрибуты LLM-спанов, provider по base_url
 │   ├── config.py         # ObservabilityConfig из переменных окружения
 │   ├── context.py        # task_id / trace_id / span_id в контексте логирования
+│   ├── cost.py           # стоимость из заголовков LiteLLM
 │   ├── logging.py        # текстовые и JSON-логи
 │   ├── metrics.py        # счётчики токенов, задач, ошибок, подтверждений, инструментов
 │   ├── provider.py       # TracerProvider / MeterProvider, OTLP/HTTP или gRPC
@@ -118,26 +141,26 @@ src/assistant/
     └── fakes.py          # FakeLLMClient, EchoTool, InMemoryMemoryStore, ...
 
 skills/                   # тексты скиллов
+├── grill-with-docs/SKILL.md # уточнение требований
+├── plan-change/SKILL.md  # планирование сценариев
+├── diagnose/SKILL.md     # диагностика сбоев
 ├── web-research/SKILL.md # поиск и проверка фактов
 └── run-tests/SKILL.md    # как запускать тесты
 
 tests/                    # тесты (pytest, asyncio auto)
-├── test_filesystem_tools.py
-├── test_memory_store.py
-├── test_memory_precision.py
-├── test_skills.py
-├── test_web_research.py
-├── core/                 # test_agent, test_context, test_models, test_runtime,
-│                         # test_openai_compatible, test_registry, test_summarization,
-│                         # test_cancellation, test_injection
-├── harness/              # test_policy, test_approvals, test_tracing, test_sessions, test_sandbox
-├── app/                  # test_bootstrap
-├── interfaces/           # test_cli, test_commands, test_telegram
+├── test_*.py             # конфигурация, инструкции, память, инструменты и интеграции
+├── core/                 # цикл, контекст, модели, шлюз, MCP, очередь, безопасность
+├── harness/              # политики, подтверждения, трейсы, сессии, обе песочницы
+├── app/                  # сборка и обработка ошибок asyncio
+├── interfaces/           # CLI, Telegram, общие команды, настройки, сессии
 └── observability/        # test_lifecycle, test_logging, test_redaction, test_retention,
                           # test_sampling, test_spans, test_tool_metrics, test_usage
 ```
 
 ## Файлы корня (инфраструктура)
+
+- `AGENTS.md` и `CONTEXT.md` — правила и термины проекта. Дополнительные инструкции находятся в `tests/AGENTS.md` и `src/assistant/interfaces/AGENTS.md`.
+- `otel-collector-config.yaml` — маршрутизация метрик и спанов.
 
 - `litellm_config.yaml` — алиасы моделей, провайдеры LiteLLM Proxy и callbacks
   `otel`/`prometheus`; имена алиасов совпадают с полем `model` в `models.toml`.

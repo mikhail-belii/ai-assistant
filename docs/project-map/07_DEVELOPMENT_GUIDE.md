@@ -3,23 +3,24 @@
 ## Быстрый старт
 
 ```bash
-git clone <адрес репозитория>
-cd assistant
+git clone <адрес репозитория> ai-assistant
+cd ai-assistant
 uv sync
 ```
 
-1. Создать `.env` по образцу `.env.example`.
+1. Создать `.env` по [минимальному примеру](../../README.md#быстрый-старт). Если используете `.env.example`, удалите незаполненные строки, включая пустой `ASSISTANT_TELEGRAM_OWNER_ID`.
 2. Сгенерировать мастер-ключ:
    ```bash
    uv run python -c "from assistant.core.models import generate_secret_key; print(generate_secret_key())"
    ```
    и записать его в `ASSISTANT_SECRET_KEY`.
-3. Для памяти — Ollama с эмбеддингами: `ollama pull bge-m3` (для России — импорт
-   GGUF с Hugging Face, см. README).
-4. Для локальной LLM — Ollama с `OLLAMA_CONTEXT_LENGTH` из `models.toml`.
-5. Запустить шлюз: `docker compose up -d litellm` (`LITELLM_MASTER_KEY` из `.env`).
-6. Запуск: `uv run assistant` (в обычном терминале, не во встроенной консоли
-   PyCharm — там ввод ключа при `/add_provider` виден на экране).
+3. Задать в `.env` административный ключ `LITELLM_MASTER_KEY` и клиентский
+   `LITELLM_API_KEY`. Оба штатных файла профилей используют клиентский ключ.
+4. Для локального профиля запустить Ollama с `OLLAMA_CONTEXT_LENGTH=8192`
+   и загрузить `ollama pull qwen3:14b`. Память по умолчанию использует
+   `ollama pull bge-m3`. Отключается через `ASSISTANT_MEMORY_ENABLED=false`.
+5. Запустить `docker compose up -d litellm`, затем `uv run assistant`.
+   Команда `/check local` проверяет вызов инструмента у выбранной модели.
 
 ## Команды разработчика
 
@@ -35,10 +36,17 @@ uv run ruff format .   # форматирование
 
 ## Консольные команды ассистента
 
-`/help`, `/models`, `/model <имя>`, `/default <имя>`, `/add_provider`,
-`/remove_provider <имя>`, `/check [имя]`, `/new`, `/clear`, `/chats [номер|ID]`,
-`/logs [уровень]`, `/skill web-research <запрос>`,
-`/sandbox [<образ>|check|suggest]`, `/exit`.
+Список команд доступен через `/help` в каждом канале и в [README](../../README.md#команды-консольного-клиента).
+Команды интерфейса обрабатывает `CommandHandler`. Вызовы скиллов,
+`/calendar ask` и `/github ask` передаются рантайму как поручения.
+
+### Проверка общей сессии
+
+Создайте чат через `/new` в консоли и отправьте нейтральное сообщение.
+В Telegram создайте второй чат, затем вернитесь к первому через `/chats <ID>`.
+Следующий вопрос в консоли должен продолжить первый диалог. Автоматическая
+проверка с подменой модели и транспорта выполняется командой
+`uv run pytest tests/interfaces/test_telegram.py::test_chat_switch_is_shared_between_cli_and_telegram -q`.
 
 ## Конвенции и правила
 
@@ -72,7 +80,11 @@ uv run ruff format .   # форматирование
    <текст инструкции>
    ```
 2. Каталог подхватывается автоматически (`DirectorySkillCatalog`), в системный
-   промпт попадает список, полный текст — через инструмент `load_skill`.
+   промпт попадает список. Полный текст добавляется при явном вызове
+   `/skill <имя> [задача]` или загружается инструментом `load_skill`.
+3. Для поставки вместе с пакетом добавьте файл в `src/assistant/defaults/skills/`.
+   При запуске `ensure_user_config` копирует только отсутствующие файлы.
+   Локальный каталог скиллов имеет приоритет над пользовательским целиком.
 
 ## Как добавить модель
 
@@ -81,8 +93,8 @@ uv run ruff format .   # форматирование
   указывается: он один для всех моделей (`ASSISTANT_GATEWAY_BASE_URL`).
 - Файловый профиль: добавить `[models.<имя>]` в `models.toml`.
 - Пользовательская модель: команда `/add_provider` (интерактивный мастер с
-  проверкой tool calling). Мастер запрашивает только имя профиля и алиас шлюза;
-  адрес и ключ берутся от шлюза. Профиль хранится в `.assistant/models.db`.
+  проверкой tool calling). Мастер запрашивает имя профиля, алиас шлюза
+  и размер окна контекста. Профиль ссылается на `LITELLM_API_KEY`. Профиль хранится в `<data>/models.db`.
   Прямой адрес провайдера отклоняется.
 - Бюджет в USD задаётся виртуальным ключом LiteLLM (`POST /key/generate` с
   `max_budget`), затем ключ записывается в `LITELLM_API_KEY`.
@@ -101,37 +113,30 @@ uv run ruff format .   # форматирование
 
 - `local` (по умолчанию) — `LocalSandbox`, команды на хосте;
 - `docker` — `DockerSandbox`, команды в изолированном контейнере
-  (`--network none`, не-root, read-only, лимиты ресурсов).
+  (по умолчанию без сети, пользователь `1000:1000`, лимиты ресурсов).
 
 Дополнительные настройки: `ASSISTANT_SANDBOX_IMAGE` (образ),
-`ASSISTANT_SANDBOX_DOCKER_USER/MEMORY/CPUS/PIDS_LIMIT`, `ASSISTANT_SANDBOX_NETWORK`
+`ASSISTANT_SANDBOX_DOCKER_USER/MEMORY/CPUS/PIDS_LIMIT`, `ASSISTANT_SANDBOX_DOCKER_NETWORK`
 (`none` — изоляция по умолчанию, `bridge` — сеть, если агенту нужно ставить
 зависимости). Требуется установленный Docker. Образ выбирает пользователь под
 стек проекта и должен содержать его инструментарий; по умолчанию
 (`python:3.12-slim`) есть только `python` и `sh`. В консоли команда `/sandbox`
-показывает/меняет образ (выбор сохраняется в `.assistant/sandbox.json`),
+показывает/меняет образ (выбор сохраняется в `<data>/sandbox.json`),
 `/sandbox check` проверяет его наличие, `/sandbox suggest` предлагает образ по
-структуре проекта (моделью).
+структуре проекта и сохраняет распознанное имя. Корень контейнера доступен только для чтения, рабочая папка смонтирована в `/work` с записью.
 
 ## Как подменить реализацию
 
-Любой контракт из `core/contracts` (`LLMClient`, `SessionStore`, `MemoryStore`,
-`Sandbox`, `ApprovalHandler`, `EventSink`, `SkillCatalog`, `ContextContributor`,
-`ToolProvider`) можно подменить в `build_runtime(settings, Plugins(...))`. Это
-основной механизм для тестов и расширений.
+В `build_runtime(settings, Plugins(...))` передаются заглушки модели, истории,
+памяти, подтверждений и интеграций. Полный список полей приведён в
+[разделе о зависимостях](06_DEPENDENCIES.md). Песочницу собирает `build_sandbox`
+из настроек. Её можно заменить методом `runtime.agent.set_sandbox(...)`.
 
 ## Структура тестов
 
-```
-tests/
-├── core/          # agent, context, models, runtime, openai_compatible,
-│                  # registry, summarization, cancellation
-├── harness/       # policy, approvals, tracing, sessions, sandbox
-├── app/           # bootstrap (сборка рантайма)
-├── interfaces/    # commands, telegram
-└── test_*.py      # filesystem_tools, memory_store, memory_precision,
-                   # skills, web_research
-```
+Проверки распределены между `tests/core/`, `tests/harness/`, `tests/app/`,
+`tests/interfaces/` и `tests/observability/`. В корне `tests/` находятся
+сценарии интеграций, памяти, скиллов и настроек. См. [инструкции тестов](../../tests/AGENTS.md).
 
 Тесты используют `tmp_path` (временная workdir), `InMemorySessionStore`,
 `InMemoryMemoryStore`, `FakeLLMClient` — без сети и реальной модели.

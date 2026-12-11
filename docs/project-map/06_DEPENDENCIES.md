@@ -13,6 +13,11 @@
 | `python-dotenv` | `>=1.2.4` | чтение `.env` (`app/bootstrap.py::_environment`) |
 | `sentence-transformers` | `>=6.3.0` | объявлена; в коде `src/` прямых импортов нет (эмбеддинги идут через HTTP API) |
 | `httpx` | `>=0.27.0` | веб-поиск, чтение страниц, embedding API |
+| `jsonschema` | `>=4.26.0` | проверка схем и аргументов MCP stdio |
+| `opentelemetry-api`, `opentelemetry-sdk` | `>=1.45.2` | спаны и метрики клиента |
+| `opentelemetry-exporter-otlp-proto-http`, `opentelemetry-exporter-otlp-proto-grpc` | `>=1.45.2` | экспорт OTLP |
+| `arize-phoenix-otel` | `>=0.17.3` | интеграция с Phoenix |
+| `tzdata` | `>=2026.6`, Windows | часовые пояса IANA |
 
 ## Dev-зависимости (`[dependency-groups].dev`)
 
@@ -30,13 +35,19 @@
 | LiteLLM Proxy | OpenAI-compat `/v1` | единая точка вызовов чата и эмбеддингов, бюджеты виртуальных ключей | `litellm_config.yaml`, `LITELLM_MASTER_KEY`, `LITELLM_API_KEY`, Docker Compose |
 | Ollama | OpenAI-compat `/v1` | локальные LLM и эмбеддинги | `litellm_config.yaml` (алиасы), `embeddings.toml` |
 | DeepSeek | OpenAI-compat API | облачная LLM | `litellm_config.yaml`, `DEEPSEEK_API_KEY` |
-| Любой OpenAI-совместимый (Yandex AI Studio, vLLM, LM Studio) | OpenAI-compat API | LLM | через `/add_provider` |
+| Любой OpenAI-совместимый (Yandex AI Studio, vLLM, LM Studio) | OpenAI-compat API | LLM | алиас в LiteLLM, затем профиль в `models.toml` или `/add_provider` |
 | OpenAI (эмбеддинги) | `/v1/embeddings` | эмбеддинги через алиас шлюза | `litellm_config.yaml`, `embeddings.toml`, `OPENAI_API_KEY` |
 | Telegram | Bot API | интерфейс | `ASSISTANT_TELEGRAM_BOT_TOKEN`, `ASSISTANT_TELEGRAM_OWNER_ID` |
 | Brave | Web Search API | веб-поиск | `ASSISTANT_WEB_BRAVE_API_KEY` |
 | Tavily | Search API | веб-поиск | `ASSISTANT_WEB_TAVILY_API_KEY` |
 | Bing | RSS search | веб-поиск | без ключа (`adlt=strict`) |
 | Mwmbl | HTTP JSON API | веб-поиск | без ключа |
+| Google Calendar | OAuth 2.0, REST | основной календарь владельца | `/calendar connect` в CLI |
+| GitHub MCP | Streamable HTTP | доступ к выбранным репозиториям, PR и CI | `ASSISTANT_GITHUB_TOKEN`, `ASSISTANT_GITHUB_REPOSITORIES`, флаги записи |
+| MPSTATS | HTTP | выборка отзывов Ozon | `ASSISTANT_MARKETPLACE_MPSTATS_TOKEN` |
+| Локальные MCP-серверы | JSON-RPC через stdio | дополнительные инструменты | `ASSISTANT_MCP_SERVERS` |
+| Docker | CLI | выполнение команд в контейнере | `ASSISTANT_SANDBOX_BACKEND=docker` |
+| Phoenix, Prometheus, Grafana | OTLP и HTTP | трейсы и метрики клиента и шлюза | `docker-compose.yml`, `otel-collector-config.yaml`, `prometheus.yml` |
 | ESPN | MCP stdio через `sportsdata-mcp@0.33.0` | спортивное расписание, результаты и таблицы | `ASSISTANT_ESPN_ENABLED`, ключ не требуется |
 
 ## Файлы конфигурации
@@ -71,9 +82,6 @@
   реализации;
 - `context_contributors: list[ContextContributor]` — секции системного промпта.
 
-Инструкции для команды упоминаются в `README.md` как `docs/TEAM_GUIDE.md`, однако
-**этот файл в репозитории отсутствует** (см. `08_KNOWN_ISSUES_AND_TECH_DEBT.md`).
-
-## MCP stdio dependency
-
-`jsonschema` is a direct runtime dependency used by `core/tools/mcp_stdio.py` to validate MCP input schemas and arguments locally. External `$ref` values are rejected.
+Также доступны `observability`, `reminder_deliveries`, `google_calendar`,
+`github` и `espn`. Примеры подключения и подмены описаны в
+[руководстве разработчика](07_DEVELOPMENT_GUIDE.md).

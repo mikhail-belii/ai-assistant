@@ -2,15 +2,26 @@
 
 ## 1. Жизненный цикл задачи
 
+CLI выбирает чат через `resolve_session`. Флаг `-n` создаёт чат, `-r` задаёт ID,
+без флагов открывается последняя активная сессия рабочей папки. При совместном
+запуске консоль и бот получают один `ChatState`. Команды `/new` и `/chats`
+меняют активный чат в обоих каналах. `/clear` очищает историю текущей сессии.
+
+`CommandHandler.is_command` отделяет команды интерфейса от поручений.
+`/skill <имя> [задача]`, `/calendar ask <вопрос>` и `/github ask <вопрос>`
+проходят через `submit`. До вызова рантайма канал обновляет `SessionIndex`.
+
+### Обычное поручение
+
 ```
 Интерфейс (CLI/Telegram)
-  │  text → Task(text, session_id, model, source, budget)
+  │  text → Task(text, session_id, model, interface, source, budget)
   ▼
 runtime.submit(task) ──→ TaskHandle
   │  задача ставится в очередь (owner|autonomous)
   │  emit TaskQueued
   ▼
-AgentRuntime._work() / _drive()
+AgentRuntime._work() → _execute_job() → _drive() → _run_job()
   │  загрузка истории: sessions.load(session_id)
   ▼
 Agent.run(task, history, control)  ── асинхронный генератор AgentEvent
@@ -21,6 +32,7 @@ Agent.run(task, history, control)  ── асинхронный генерат�
   ├─ цикл по шагам (max_steps, max_total_tokens):
   │    ├─ ContextManager.prepare → summary | compact | truncate | drop
   │    │     └─ emit ContextCompacted (если изменилось)
+  │    ├─ _inject_memory_context → отдельное system-сообщение перед вопросом
   │    ├─ client.complete(prepared_messages, specs, settings)
   │    │     ├─ metadata: task_id, session_id, source, interface, call_purpose
   │    │     ├─ POST http://localhost:4000/v1/chat/completions → LiteLLM Proxy → провайдер
@@ -40,43 +52,57 @@ RunFinished/RunFailed
   │  runtime._save_history → sessions.append(new_messages)
   │  runtime._emit → handle.deliver + каждый sink.handle (JsonlTracer)
   ▼
-интерфейс показывает ответ; трейс записан в .assistant/traces/<task_id>.jsonl
+интерфейс показывает ответ; трейс записан в <data>/traces/<task_id>.jsonl
 ```
 
-Для приватных GitHub- и календарных задач история берётся не из `sessions.db`,
-а из ограниченного по времени буфера `integration_privacy.py`. Короткие
-подтверждения и продолжения остаются в том же приватном режиме, пока буфер
-свежий и относится к той же сессии и профилю модели.
+### Приватное поручение
+
+`submit` сначала разбирает явные команды интеграций, затем проверяет признаки
+запроса в обычном тексте и продолжения недавнего диалога. Рантайм выбирает
+модель и ищет `PrivateHistory` по паре «сессия, интеграция». Предыдущие сообщения
+доступны при совпадении имени профиля, адреса шлюза и имени модели. Буфер хранит
+до трёх последних обменов, срок действия — 15 минут с последнего добавления.
+
+Агент проверяет доступность интеграции и запрашивает согласие на обработку
+моделью. Используются отдельный промпт и набор инструментов. Общая история,
+поиск по памяти, скиллы и пересказ моделью исключены. Для опасной записи
+нужно отдельное подтверждение. Новые сообщения `RunFinished` остаются в буфере
+процесса. Заголовок в индексе чатов обрабатывается отдельно, см. [хранилища](05_API_AND_DATABASE.md).
 
 ## 2. Поток событий
 
 Все события — `AgentEvent` (pydantic, дискриминатор `type`). Источник — `Agent.run`
 и `AgentRuntime`. Потребители — `TaskHandle.events()` (интерфейс) и `EventSink`
-(`JsonlTracer`, пользовательские sinks из `Plugins.event_sinks`).
+(`JsonlTracer`, опциональный `OtelEventSink`, подписчики из `Plugins.event_sinks`).
+Для приватных задач `_emit` завершает работу сразу после `handle.deliver`.
 
 `InjectionDetected` интерфейсы показывают системной строкой `[защита]` (категория
 `security`); в Telegram — сообщением «Защита: …». Событие не заменяет
 предупреждение в тексте инструмента и запись в лог.
 
-Полная последовательность: `task_queued → run_started → [llm_responded →
-tool_call_started → (approval_requested → approval_resolved) → tool_call_finished]*
-→ (context_compacted)* → run_finished|run_failed`. Для автономных задач при
-появлении поручения владельца: `task_paused → ... → task_resumed`.
+Обычный запуск начинается с `task_queued` и `run_started`. Если контекст
+изменился, `context_compacted` предшествует `llm_responded`. Вызов инструмента
+даёт `tool_call_started`, при необходимости события подтверждения и проверки
+вывода, затем `tool_call_finished`. Цикл продолжается до `run_finished` или
+`run_failed`. Для `/skill web-research` начальный вызов может предшествовать
+первому ответу модели. Автономная задача может получить `task_paused` и `task_resumed`.
 
 ## 3. Поток контекста (системный промпт и память)
 
 ```
 ContextManager.build_system_prompt(base, task)
   base = settings.system_prompt | default_system_prompt(workdir)
+  + project_prompt           → непустой AGENTS.md в корне workdir при сборке
   + SkillsContributor        → «## Скиллы» (список + полный текст вызванного скилла)
   + [plugins.context_contributors]
+  + DynamicSection           → ESPN и напоминания, если подключены
   + MemoryPolicyContributor  → «## Долговременная память» (правила remember/forget)
 
 ContextManager.build_memory_context(task)
   + MemoryContributor        → «## Что ты помнишь» (recall по тексту задачи)
 ```
 
-`MemoryContributor.recall` берёт до `memory_recall_limit` записей с score не ниже
+`MemoryContributor.contribute` вызывает `MemoryStore.recall` и берёт до `memory_recall_limit` записей с score не ниже
 `memory_recall_threshold`; в текст для модели score не попадает. Результат уходит
 модели отдельным system-сообщением перед текущей репликой пользователя и не
 сохраняется в истории сессии.
@@ -94,7 +120,7 @@ remember(text, instruction, category, tags)
 
 recall(query)
   → embedder.embed_query(query) → POST http://localhost:4000/v1/embeddings (алиас шлюза) → вектор
-  → collection.query(n_results=limit*2, distances)
+  → collection.query(n_results=min(limit*2, max_items), distances)
   → score = max(0, 1 - distance)  (cosine similarity)
   → select_recall_items(limit, threshold)
   → список MemoryItem (текст + instruction + tags + score)
@@ -118,7 +144,7 @@ web_search(query, limit, read_sources)
 
 web_read(urls, query)
   → WebSafetyPolicy.permits_url (и редиректы)
-  → SSRF-защита: только публичные IP, без credentials, HTTPS-порт
+  → SSRF-защита: только публичные IP, без credentials, стандартный порт HTTP или HTTPS
   → загрузка до 1 МБ, HTML-парсер → блоки текста
   → _passages: чанки, ранжирование по совпадению слов, до 4 фрагментов
   → WebPage(requested_url, url, title, published_at, passages, filtered, error)
@@ -128,7 +154,7 @@ web_read(urls, query)
 
 ```
 Agent: gate.evaluate(task, call, risk)
-  policy = PolicySet.for_task(source)        # owner | autonomous
+  policy = PolicySet.for_task(task)        # owner | autonomous
   ├─ denied_tools/allowed_tools → deny
   ├─ risk.at_least(approval_required_from) → ask
   └─ иначе allow
